@@ -511,10 +511,13 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
     );
   };
 
-  // Live auto-computed total marks across all paragraphs and questions
+  // Live auto-computed total marks across written questions only
   const totalMarks = paragraphs.reduce(
     (sum, p) =>
-      sum + p.questions.reduce((qs, q) => qs + Number(q.marks || 0), 0),
+      sum +
+      p.questions
+        .filter((q) => q.question_text.trim().length > 0)
+        .reduce((qs, q) => qs + Number(q.marks || 0), 0),
     0
   );
 
@@ -547,21 +550,28 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
     if (!onSaveAsRubric || paragraphs.length === 0) return;
     const assembledQuestions: RubricQuestion[] = [];
     paragraphs.forEach((p, secIdx) => {
-      p.questions.forEach((q, qIdx) => {
-        const cleanTitle =
-          q.question_text.trim() || `سؤال ${qIdx + 1} (${p.title || `فقرة ${p.paragraph_id}`})`;
-        assembledQuestions.push({
-          id: `q-a4-${Date.now()}-${secIdx}-${qIdx}`,
-          order: assembledQuestions.length + 1,
-          title: `${cleanTitle} — [${p.title || `فقرة ${p.paragraph_id}`}]`,
-          category: 'essay',
-          maxMarks: Math.max(0.5, Number(q.marks) || 2),
-          modelAnswer:
-            (q.model_answer || '').trim() ||
-            `بناءً على الفقرة (${p.paragraph_id}): ${p.extracted_text.slice(0, 240)}`,
-          gradingNotes: `من نص الفقرة: ${p.title || p.paragraph_id}`,
+      p.questions
+        .filter((q) => q.question_text.trim().length > 0)
+        .forEach((q, qIdx) => {
+          const cleanTitle = q.question_text.trim();
+          assembledQuestions.push({
+            id: `q-a4-${Date.now()}-${secIdx}-${qIdx}`,
+            order: assembledQuestions.length + 1,
+            title: p.extracted_text.trim()
+              ? `${cleanTitle} — [${p.title || `فقرة ${p.paragraph_id}`}]`
+              : cleanTitle,
+            category: 'essay',
+            maxMarks: Math.max(0.5, Number(q.marks) || 2),
+            modelAnswer:
+              (q.model_answer || '').trim() ||
+              (p.extracted_text.trim()
+                ? `بناءً على الفقرة (${p.paragraph_id}): ${p.extracted_text.slice(0, 240)}`
+                : cleanTitle),
+            gradingNotes: p.extracted_text.trim()
+              ? `من نص الفقرة: ${p.title || p.paragraph_id}`
+              : 'سؤال تحريري مباشر',
+          });
         });
-      });
     });
 
     if (assembledQuestions.length === 0) {

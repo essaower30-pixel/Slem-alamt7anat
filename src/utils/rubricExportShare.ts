@@ -744,6 +744,10 @@ export function formatA4ExamAsText(
     }
   });
 
+  if (exam.sections.length > 0) {
+    lines.push('', '*انتهت الأسئلة بالتوفيق للجميع*');
+  }
+
   lines.push('', '━━━━━━━━━━━━━━━', 'سلم - مصحح أوراق الامتحانات · عيسى عوير أبو محمد · 0982215383');
   return lines.join('\n');
 }
@@ -790,6 +794,10 @@ function buildA4ExamCanvases(
         textLines: string[];
         rtl: boolean;
         maxMarks: number;
+        height: number;
+      }
+    | {
+        kind: 'closing';
         height: number;
       };
 
@@ -857,6 +865,13 @@ function buildA4ExamCanvases(
       });
     }
   });
+
+  if (blocks.length > 0) {
+    blocks.push({
+      kind: 'closing',
+      height: 62,
+    });
+  }
 
   // Paginate cleanly across A4 sheets
   const pages: BlockItem[][] = [];
@@ -1029,7 +1044,7 @@ function buildA4ExamCanvases(
           );
           lineY += 31;
         }
-      } else {
+      } else if (block.kind === 'question') {
         drawRoundedRect(ctx, PADDING, y, INNER_W, block.height, 10);
         ctx.fillStyle = '#ffffff';
         ctx.fill();
@@ -1061,6 +1076,21 @@ function buildA4ExamCanvases(
           );
           qY += 33;
         }
+      } else if (block.kind === 'closing') {
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.moveTo(PADDING + 120, y + 10);
+        ctx.lineTo(PAGE_W - PADDING - 120, y + 10);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.direction = 'rtl';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#065f46';
+        ctx.font = '700 24px "Cairo", "IBM Plex Sans Arabic", sans-serif';
+        ctx.fillText('انتهت الأسئلة بالتوفيق للجميع', PAGE_W / 2, y + 48);
       }
 
       y += block.height + 14;

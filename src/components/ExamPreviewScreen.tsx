@@ -626,10 +626,16 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
             </div>
           )}
 
+          {paragraphs.length > 0 && (
+            <div className="pt-4 border-t border-dashed border-slate-300 text-center text-sm sm:text-base font-bold text-emerald-900">
+              انتهت الأسئلة بالتوفيق للجميع
+            </div>
+          )}
+
           {/* Paper Footer */}
           <footer className="pt-4 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
             <span>
-              انتهت الأسئلة · بالتوفيق للجميع
+              انتهت الأسئلة بالتوفيق للجميع
             </span>
             <span>سلم - مصحح أوراق الامتحانات · عيسى عوير أبو محمد · 0982215383</span>
           </footer>
