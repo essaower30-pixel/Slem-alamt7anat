@@ -104,7 +104,7 @@ export const PWAInstallButton: React.FC = () => {
       <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
           <img
-            src="/pwa-192x192.png"
+            src={`${import.meta.env.BASE_URL}pwa-192x192.png`}
             alt="أيقونة سلم - مصحح أوراق الامتحانات"
             className="w-8 h-8 rounded-lg border border-slate-200 object-cover shrink-0"
           />
@@ -242,7 +242,7 @@ export const PWAInstallButton: React.FC = () => {
             <div className="p-5 space-y-4 text-sm text-slate-700">
               <div className="flex items-center gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
                 <img
-                  src="/pwa-192x192.png"
+                  src={`${import.meta.env.BASE_URL}pwa-192x192.png`}
                   alt="سلم - مصحح أوراق الامتحانات"
                   className="w-12 h-12 rounded-xl border border-slate-200 shrink-0"
                 />

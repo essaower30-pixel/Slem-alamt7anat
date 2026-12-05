@@ -13,10 +13,12 @@ async function getOcrWorker(): Promise<Worker> {
     workerPromise = (async () => {
       const origin =
         typeof window !== 'undefined' ? window.location.origin : '';
+      const rawBase = import.meta.env.BASE_URL || '/';
+      const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
       const worker = await createWorker(['ara', 'eng'], OEM.DEFAULT, {
-        workerPath: `${origin}/ocr/worker.min.js`,
-        corePath: `${origin}/ocr/core`,
-        langPath: `${origin}/ocr/lang`,
+        workerPath: `${origin}${base}ocr/worker.min.js`,
+        corePath: `${origin}${base}ocr/core`,
+        langPath: `${origin}${base}ocr/lang`,
         cachePath: '.',
         cacheMethod: 'write',
       });
