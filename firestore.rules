@@ -1,0 +1,263 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Reusable hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Pillar 2 & 5: Strict schema validation helpers
+    function isValidTeacherAccount(data) {
+      return data.keys().hasAll([
+          'uid',
+          'fullName',
+          'subject',
+          'contact',
+          'schoolName',
+          'governorate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'fullName',
+          'subject',
+          'contact',
+          'schoolName',
+          'governorate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 80
+        && data.contact is string && data.contact.size() >= 4 && data.contact.size() <= 120
+        && data.schoolName is string && data.schoolName.size() <= 120
+        && data.governorate is string && data.governorate.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRubricDoc(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'title',
+          'gradeLevel',
+          'section',
+          'subject',
+          'totalMarks',
+          'passPercentage',
+          'questions',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'title',
+          'gradeLevel',
+          'section',
+          'subject',
+          'totalMarks',
+          'passPercentage',
+          'questions',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 100
+        && data.section is string && data.section.size() <= 60
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80
+        && data.totalMarks is number && data.totalMarks >= 1 && data.totalMarks <= 1000
+        && data.passPercentage is number && data.passPercentage >= 0 && data.passPercentage <= 100
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 50
+        && data.questions[0] is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResultDoc(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'rubricId',
+          'rubricTitle',
+          'gradeLevel',
+          'studentName',
+          'examNumber',
+          'section',
+          'totalScore',
+          'maxTotalMarks',
+          'percentage',
+          'passed',
+          'gradeLabel',
+          'questionResults',
+          'teacherNotes',
+          'gradedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'rubricId',
+          'rubricTitle',
+          'gradeLevel',
+          'studentName',
+          'examNumber',
+          'section',
+          'totalScore',
+          'maxTotalMarks',
+          'percentage',
+          'passed',
+          'gradeLabel',
+          'questionResults',
+          'teacherNotes',
+          'gradedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.rubricId)
+        && data.rubricTitle is string && data.rubricTitle.size() >= 1 && data.rubricTitle.size() <= 200
+        && data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 100
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.examNumber is string && data.examNumber.size() <= 40
+        && data.section is string && data.section.size() <= 60
+        && data.totalScore is number && data.totalScore >= 0 && data.totalScore <= 1000
+        && data.maxTotalMarks is number && data.maxTotalMarks >= 1 && data.maxTotalMarks <= 1000
+        && data.percentage is number && data.percentage >= 0 && data.percentage <= 100
+        && data.passed is bool
+        && data.gradeLabel is string && data.gradeLabel.size() <= 40
+        && data.questionResults is list && data.questionResults.size() <= 50
+        && (data.questionResults.size() == 0 || data.questionResults[0] is map)
+        && data.teacherNotes is string && data.teacherNotes.size() <= 500
+        && data.gradedAt is string && data.gradedAt.size() >= 4 && data.gradedAt.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Teacher accounts (PII isolated per-owner; subject immutable after registration)
+    match /teachers/{teacherId} {
+      allow get: if isValidId(teacherId) && isOwner(teacherId);
+      allow list: if false;
+      allow create: if isValidId(teacherId)
+        && isOwner(teacherId)
+        && isValidTeacherAccount(incoming())
+        && incoming().uid == teacherId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(teacherId)
+        && isOwner(teacherId)
+        && isValidTeacherAccount(incoming())
+        && incoming().uid == existing().uid
+        && incoming().subject == existing().subject
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName',
+          'contact',
+          'schoolName',
+          'governorate',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Rubrics (strictly scoped to ownerId and locked subject)
+    match /rubrics/{rubricId} {
+      allow get: if isValidId(rubricId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(rubricId)
+        && isSignedIn()
+        && isValidRubricDoc(incoming())
+        && incoming().id == rubricId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(rubricId)
+        && isOwner(existing().ownerId)
+        && isValidRubricDoc(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().subject == existing().subject
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'gradeLevel',
+          'section',
+          'totalMarks',
+          'passPercentage',
+          'questions',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(rubricId) && isOwner(existing().ownerId);
+    }
+
+    // Student exam results (strictly scoped to ownerId)
+    match /results/{resultId} {
+      allow get: if isValidId(resultId) && isOwner(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(resultId)
+        && isSignedIn()
+        && isValidResultDoc(incoming())
+        && incoming().id == resultId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(resultId)
+        && isOwner(existing().ownerId)
+        && isValidResultDoc(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'rubricId',
+          'rubricTitle',
+          'gradeLevel',
+          'studentName',
+          'examNumber',
+          'section',
+          'totalScore',
+          'maxTotalMarks',
+          'percentage',
+          'passed',
+          'gradeLabel',
+          'questionResults',
+          'teacherNotes',
+          'gradedAt',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(resultId) && isOwner(existing().ownerId);
+    }
+  }
+}

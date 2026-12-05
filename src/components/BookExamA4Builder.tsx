@@ -1,0 +1,1403 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Camera,
+  ImagePlus,
+  Plus,
+  Trash2,
+  Loader2,
+  CheckCircle2,
+  AlertTriangle,
+  Eye,
+  Crop,
+  ArrowLeft,
+} from 'lucide-react';
+import type {
+  ExamDocumentData,
+  ExamHeaderData,
+  ExamPageImage,
+  ExamParagraphData,
+  ExamParagraphQuestionData,
+  Rubric,
+  RubricQuestion,
+  TeacherProfile,
+} from '../types';
+import { SYRIAN_GRADE_LEVELS, SYRIAN_SUBJECTS } from '../data/syrianPresets';
+import {
+  clampScore,
+  processImageFile,
+  safeReadApiJson,
+  shouldFallbackToLocalOcr,
+} from '../utils/gradingHelpers';
+import { runLocalPassageOcr } from '../utils/localOcr';
+import { CameraModal } from './CameraModal';
+import { ImageCropModal } from './ImageCropPanel';
+import { ExamPreviewScreen } from './ExamPreviewScreen';
+
+interface BookExamA4BuilderProps {
+  profile?: TeacherProfile;
+  initialPages?: ExamPageImage[];
+  defaultSubject?: string;
+  onSaveAsRubric?: (rubric: Rubric) => Promise<void>;
+}
+
+export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
+  profile,
+  initialPages,
+  defaultSubject,
+  onSaveAsRubric,
+}) => {
+  const DRAFT_KEY = 'sullam_a4_exam_draft_v1';
+
+  const loadInitialDraft = (): Partial<{
+    schoolName: string;
+    subject: string;
+    grade: string;
+    examTitle: string;
+    duration: string;
+    paragraphs: ExamParagraphData[];
+  }> => {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const [initialDraft] = useState(loadInitialDraft);
+  const [viewMode, setViewMode] = useState<'editor' | 'preview'>('editor');
+
+  const [schoolName, setSchoolName] = useState(
+    initialDraft.schoolName ?? profile?.schoolName ?? ''
+  );
+  const [subject, setSubject] = useState(
+    initialDraft.subject || defaultSubject || profile?.defaultSubject || SYRIAN_SUBJECTS[0]
+  );
+  const [grade, setGrade] = useState(initialDraft.grade || SYRIAN_GRADE_LEVELS[2]);
+  const [examTitle, setExamTitle] = useState(initialDraft.examTitle || 'امتحان فصلي');
+  const [duration, setDuration] = useState(initialDraft.duration || 'ساعة واحدة');
+
+  const [paragraphs, setParagraphs] = useState<ExamParagraphData[]>(
+    Array.isArray(initialDraft.paragraphs) ? initialDraft.paragraphs : []
+  );
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const [cropSession, setCropSession] = useState<{
+    dataUrl: string;
+    replaceParaId?: string;
+    isRecrop?: boolean;
+  } | null>(null);
+  const [captureTargetParaId, setCaptureTargetParaId] = useState<string | null>(
+    null
+  );
+  const captureTargetParaIdRef = useRef<string | null>(null);
+  const setCaptureTarget = (target: string | null) => {
+    captureTargetParaIdRef.current = target;
+    setCaptureTargetParaId(target);
+  };
+  const [status, setStatus] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [failedPages, setFailedPages] = useState<ExamPageImage[]>([]);
+  const [failedTargetParaId, setFailedTargetParaId] = useState<string | null>(
+    null
+  );
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const autoImportedRef = useRef(false);
+
+  const renumberParagraphs = (list: ExamParagraphData[]): ExamParagraphData[] =>
+    list.map((p, idx) => ({ ...p, paragraph_id: idx + 1 }));
+
+  useEffect(() => {
+    try {
+      const compactParagraphs = paragraphs.map((p) => ({
+        ...p,
+        sourceImageUrl: undefined,
+      }));
+      localStorage.setItem(
+        DRAFT_KEY,
+        JSON.stringify({
+          schoolName,
+          subject,
+          grade,
+          examTitle,
+          duration,
+          paragraphs: compactParagraphs,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors cleanly
+    }
+  }, [schoolName, subject, grade, examTitle, duration, paragraphs]);
+
+  const extractPassageFromImages = async (
+    pages: ExamPageImage[],
+    explicitTargetParaId?: string | null
+  ) => {
+    if (pages.length === 0) return;
+    setIsExtracting(true);
+    setStatus(null);
+    setFailedPages([]);
+    let targetUsedForFirstPage = false;
+    let resolvedTargetNum = 1;
+
+    try {
+      let usedLocalFallback = false;
+
+      for (let idx = 0; idx < pages.length; idx++) {
+        const page = pages[idx];
+        if (idx > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+
+        let passagePayload: {
+          title?: string;
+          bodyText?: string;
+          isArabic?: boolean;
+          extracted_text?: string;
+        };
+
+        try {
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            throw new Error('Failed to fetch');
+          }
+          const res = await fetch('/api/extract-book-passage', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              subject,
+              gradeLevel: grade,
+              image: {
+                mimeType: page.mimeType,
+                base64: page.base64,
+              },
+            }),
+          });
+          const data = await safeReadApiJson<{
+            extracted_text?: string;
+            has_text?: boolean;
+            passage: {
+              title?: string;
+              bodyText?: string;
+              isArabic?: boolean;
+            };
+          }>(res);
+          passagePayload = {
+            ...data.passage,
+            extracted_text: data.extracted_text,
+          };
+        } catch (apiErr) {
+          if (!shouldFallbackToLocalOcr(apiErr)) {
+            throw apiErr;
+          }
+          // Silent free in-browser Tesseract.js (ara+eng) fallback on 429/quota
+          const localRes = await runLocalPassageOcr(page.dataUrl);
+          if (!localRes.has_text) {
+            throw new Error(
+              'لم يظهر نص واضح في التحديد. يرجى قص الصورة على النص المطلوب فقط أو كتابته يدوياً.'
+            );
+          }
+          usedLocalFallback = true;
+          passagePayload = {
+            ...localRes.passage,
+            extracted_text: localRes.extracted_text,
+          };
+        }
+
+        const isAr = passagePayload.isArabic !== false;
+        const extractedText = (
+          passagePayload.bodyText ||
+          passagePayload.extracted_text ||
+          ''
+        ).trim();
+
+        setParagraphs((prev) => {
+          // Determine whether to populate a specific existing paragraph (or first empty paragraph) vs appending
+          let targetIdx = -1;
+          if (!targetUsedForFirstPage) {
+            if (explicitTargetParaId && explicitTargetParaId !== '__NEW__') {
+              targetIdx = prev.findIndex((p) => p.id === explicitTargetParaId);
+            } else if (explicitTargetParaId !== '__NEW__') {
+              targetIdx = prev.findIndex(
+                (p) => !p.extracted_text.trim() && !p.sourceImageUrl
+              );
+            }
+            targetUsedForFirstPage = true;
+          }
+
+          if (targetIdx !== -1) {
+            const existing = prev[targetIdx];
+            resolvedTargetNum = existing.paragraph_id;
+            const combinedText = existing.extracted_text.trim()
+              ? `${existing.extracted_text.trim()}\n${extractedText}`
+              : extractedText;
+            const hasDefaultTitle =
+              !existing.title?.trim() ||
+              /^(الفقرة|السؤال \/ الفقرة)\s*\d+$/.test(existing.title.trim());
+            const nextTitle = hasDefaultTitle
+              ? (passagePayload.title || '').trim() || existing.title
+              : existing.title;
+
+            return renumberParagraphs(
+              prev.map((p, i) =>
+                i === targetIdx
+                  ? {
+                      ...p,
+                      title: nextTitle,
+                      extracted_text: combinedText,
+                      sourceImageUrl: page.dataUrl,
+                      direction: isAr ? 'rtl' : 'ltr',
+                    }
+                  : p
+              )
+            );
+          }
+
+          const nextNum = prev.length + 1;
+          resolvedTargetNum = nextNum;
+          const newCard: ExamParagraphData = {
+            id: `para-${Date.now()}-${nextNum}`,
+            paragraph_id: nextNum,
+            title: (passagePayload.title || '').trim() || `الفقرة ${nextNum}`,
+            extracted_text: extractedText,
+            sourceImageUrl: page.dataUrl,
+            direction: isAr ? 'rtl' : 'ltr',
+            questions: [
+              {
+                id: `pq-${Date.now()}-${nextNum}-1`,
+                question_text: '',
+                marks: 2,
+                model_answer: '',
+              },
+            ],
+          };
+          return renumberParagraphs([...prev, newCard]);
+        });
+      }
+
+      setStatus({
+        type: 'success',
+        text: usedLocalFallback
+          ? `تم استخراج النص وإضافته إلى الفقرة (${resolvedTargetNum}) محلياً بنجاح. يمكنك تعديله وإضافة الأسئلة تحته.`
+          : `تم استخراج النص وإضافته إلى الفقرة (${resolvedTargetNum}) بنجاح. أضف أسئلتك وعلاماتها تحته ثم انتقل إلى «معاينة الامتحان النهائي».`,
+      });
+    } catch (err) {
+      setFailedPages(pages);
+      setFailedTargetParaId(explicitTargetParaId ?? null);
+      setStatus({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'حدث خطأ أثناء استخراج النص من الصورة.',
+      });
+    } finally {
+      setIsExtracting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (
+      initialPages &&
+      initialPages.length > 0 &&
+      !autoImportedRef.current
+    ) {
+      autoImportedRef.current = true;
+      void extractPassageFromImages(initialPages);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPages]);
+
+  const handleFilesSelected = async (files: FileList) => {
+    const targetAtSelection = captureTargetParaIdRef.current;
+    const imgFiles = Array.from(files).filter((f) =>
+      f.type.startsWith('image/')
+    );
+    if (imgFiles.length === 0) {
+      setStatus({ type: 'error', text: 'يرجى اختيار صور صالحة.' });
+      return;
+    }
+    try {
+      if (imgFiles.length === 1) {
+        const rawDataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('تعذر قراءة الصورة.'));
+          reader.onload = () => resolve(reader.result as string);
+          reader.readAsDataURL(imgFiles[0]);
+        });
+        setCropSession({
+          dataUrl: rawDataUrl,
+          replaceParaId:
+            targetAtSelection && targetAtSelection !== '__NEW__'
+              ? targetAtSelection
+              : undefined,
+          isRecrop: false,
+        });
+        return;
+      }
+
+      const processed = await Promise.all(
+        imgFiles.map((f) => processImageFile(f))
+      );
+      const added: ExamPageImage[] = processed.map((p, idx) => ({
+        id: `bk-${Date.now()}-${idx}`,
+        dataUrl: p.dataUrl,
+        mimeType: p.mimeType,
+        base64: p.base64,
+        rotation: 0,
+      }));
+      await extractPassageFromImages(added, targetAtSelection);
+      setCaptureTarget(null);
+    } catch (err) {
+      setStatus({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'تعذر قراءة الصورة.',
+      });
+    }
+  };
+
+  const addEmptyParagraph = () => {
+    setParagraphs((prev) =>
+      renumberParagraphs([
+        ...prev,
+        {
+          id: `para-${Date.now()}-${prev.length + 1}`,
+          paragraph_id: prev.length + 1,
+          title: `الفقرة ${prev.length + 1}`,
+          extracted_text: '',
+          direction: 'auto',
+          questions: [
+            {
+              id: `pq-${Date.now()}-1`,
+              question_text: '',
+              marks: 2,
+              model_answer: '',
+            },
+          ],
+        },
+      ])
+    );
+  };
+
+  const addManualQuestionsSection = (questionCount = 2) => {
+    const baseTime = Date.now();
+    setParagraphs((prev) =>
+      renumberParagraphs([
+        ...prev,
+        {
+          id: `para-q-${baseTime}-${prev.length + 1}`,
+          paragraph_id: prev.length + 1,
+          title: `قسم الأسئلة (${prev.length + 1})`,
+          extracted_text: '',
+          direction: 'auto',
+          questions: Array.from({ length: questionCount }, (_, idx) => ({
+            id: `pq-${baseTime}-${idx + 1}`,
+            question_text: '',
+            marks: 2,
+            model_answer: '',
+          })),
+        },
+      ])
+    );
+    setStatus({
+      type: 'success',
+      text: 'تم فتح خانات كتابة الأسئلة مباشرة بدون الحاجة لتصوير أو استيراد أي صورة.',
+    });
+  };
+
+  const ensureSixParagraphs = () => {
+    setParagraphs((prev) => {
+      if (prev.length >= 6) return prev;
+      const needed = 6 - prev.length;
+      const baseTime = Date.now();
+      const additions: ExamParagraphData[] = Array.from(
+        { length: needed },
+        (_, i) => {
+          const num = prev.length + i + 1;
+          return {
+            id: `para-${baseTime}-${num}`,
+            paragraph_id: num,
+            title: `السؤال / الفقرة ${num}`,
+            extracted_text: '',
+            direction: 'auto',
+            questions: [
+              {
+                id: `pq-${baseTime}-${num}-1`,
+                question_text: '',
+                marks: 2,
+                model_answer: '',
+              },
+            ],
+          };
+        }
+      );
+      return renumberParagraphs([...prev, ...additions]);
+    });
+    setStatus({
+      type: 'success',
+      text: 'تم تجهيز 6 فقرات مرقمة. يمكنك تصوير نص الكتاب أو كتابته داخل كل فقرة وإضافة الأسئلة تحتها.',
+    });
+  };
+
+  const updateParagraph = (
+    paraId: string,
+    patch: Partial<ExamParagraphData>
+  ) => {
+    setParagraphs((prev) =>
+      prev.map((p) => (p.id === paraId ? { ...p, ...patch } : p))
+    );
+  };
+
+  const removeParagraph = (paraId: string) => {
+    setParagraphs((prev) =>
+      renumberParagraphs(prev.filter((p) => p.id !== paraId))
+    );
+  };
+
+  const addQuestionToParagraph = (paraId: string, count = 1) => {
+    const baseTime = Date.now();
+    setParagraphs((prev) =>
+      prev.map((p) =>
+        p.id === paraId
+          ? {
+              ...p,
+              questions: [
+                ...p.questions,
+                ...Array.from({ length: count }, (_, idx) => ({
+                  id: `pq-${baseTime}-${p.questions.length + idx + 1}`,
+                  question_text: '',
+                  marks: 2,
+                  model_answer: '',
+                })),
+              ],
+            }
+          : p
+      )
+    );
+  };
+
+  const updateQuestion = (
+    paraId: string,
+    qId: string,
+    patch: Partial<ExamParagraphQuestionData>
+  ) => {
+    setParagraphs((prev) =>
+      prev.map((p) =>
+        p.id === paraId
+          ? {
+              ...p,
+              questions: p.questions.map((q) =>
+                q.id === qId ? { ...q, ...patch } : q
+              ),
+            }
+          : p
+      )
+    );
+  };
+
+  const removeQuestion = (paraId: string, qId: string) => {
+    setParagraphs((prev) =>
+      prev.map((p) =>
+        p.id === paraId
+          ? {
+              ...p,
+              questions: p.questions.filter((q) => q.id !== qId),
+            }
+          : p
+      )
+    );
+  };
+
+  // Live auto-computed total marks across all paragraphs and questions
+  const totalMarks = paragraphs.reduce(
+    (sum, p) =>
+      sum + p.questions.reduce((qs, q) => qs + Number(q.marks || 0), 0),
+    0
+  );
+
+  const totalQuestionsCount = paragraphs.reduce(
+    (sum, p) => sum + p.questions.filter((q) => q.question_text.trim()).length,
+    0
+  );
+
+  const examDoc: ExamDocumentData = {
+    exam_header: {
+      school_name: schoolName,
+      subject,
+      grade,
+      exam_title: examTitle,
+      duration,
+      total_marks: totalMarks,
+    },
+    paragraphs,
+  };
+
+  const handleUpdateHeader = (patch: Partial<ExamHeaderData>) => {
+    if (patch.school_name !== undefined) setSchoolName(patch.school_name);
+    if (patch.subject !== undefined) setSubject(patch.subject);
+    if (patch.grade !== undefined) setGrade(patch.grade);
+    if (patch.exam_title !== undefined) setExamTitle(patch.exam_title);
+    if (patch.duration !== undefined) setDuration(patch.duration);
+  };
+
+  const handleConvertToRubric = async () => {
+    if (!onSaveAsRubric || paragraphs.length === 0) return;
+    const assembledQuestions: RubricQuestion[] = [];
+    paragraphs.forEach((p, secIdx) => {
+      p.questions.forEach((q, qIdx) => {
+        const cleanTitle =
+          q.question_text.trim() || `سؤال ${qIdx + 1} (${p.title || `فقرة ${p.paragraph_id}`})`;
+        assembledQuestions.push({
+          id: `q-a4-${Date.now()}-${secIdx}-${qIdx}`,
+          order: assembledQuestions.length + 1,
+          title: `${cleanTitle} — [${p.title || `فقرة ${p.paragraph_id}`}]`,
+          category: 'essay',
+          maxMarks: Math.max(0.5, Number(q.marks) || 2),
+          modelAnswer:
+            (q.model_answer || '').trim() ||
+            `بناءً على الفقرة (${p.paragraph_id}): ${p.extracted_text.slice(0, 240)}`,
+          gradingNotes: `من نص الفقرة: ${p.title || p.paragraph_id}`,
+        });
+      });
+    });
+
+    if (assembledQuestions.length === 0) {
+      setStatus({
+        type: 'error',
+        text: 'يرجى كتابة سؤال واحد على الأقل قبل اعتماد الورقة كسلم تصحيح.',
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const rubric: Rubric = {
+      id: `rubric-a4-${Date.now()}`,
+      title: `${examTitle.trim() || 'امتحان'} — ${subject} (${grade})`,
+      gradeLevel: grade,
+      subject,
+      totalMarks: assembledQuestions.reduce((s, q) => s + q.maxMarks, 0),
+      passPercentage: 40,
+      createdAt: now,
+      updatedAt: now,
+      questions: assembledQuestions,
+    };
+    await onSaveAsRubric(rubric);
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Sub-navigation between Step 1 (Editor) and Step 2 (Final Exam Preview & Export) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-1.5 grid grid-cols-2 gap-1.5 print:hidden">
+        <button
+          type="button"
+          onClick={() => setViewMode('editor')}
+          className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors flex items-center justify-center gap-2 ${
+            viewMode === 'editor'
+              ? 'bg-emerald-700 text-white'
+              : 'text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <BookOpen className="w-4 h-4 shrink-0" />
+          <span>1. كتابة أو تصوير الأسئلة والفقرات ({paragraphs.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setViewMode('preview')}
+          className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors flex items-center justify-center gap-2 ${
+            viewMode === 'preview'
+              ? 'bg-emerald-700 text-white'
+              : 'text-emerald-900 bg-emerald-50 hover:bg-emerald-100'
+          }`}
+        >
+          <Eye className="w-4 h-4 shrink-0" />
+          <span>2. معاينة الامتحان النهائي والتصدير ({totalMarks} علامة)</span>
+        </button>
+      </div>
+
+      {viewMode === 'preview' ? (
+        <ExamPreviewScreen
+          examDoc={examDoc}
+          profile={profile}
+          onUpdateHeader={handleUpdateHeader}
+          onBackToEditor={() => setViewMode('editor')}
+          onAddFromCamera={() => {
+            setViewMode('editor');
+            setIsCameraOpen(true);
+          }}
+          onAddFromGallery={() => {
+            setViewMode('editor');
+            setTimeout(() => fileInputRef.current?.click(), 50);
+          }}
+          onAddManualParagraph={() => {
+            addEmptyParagraph();
+            setViewMode('editor');
+          }}
+          onEnsureSixParagraphs={() => {
+            ensureSixParagraphs();
+            setViewMode('editor');
+          }}
+          onConvertToRubric={onSaveAsRubric ? handleConvertToRubric : undefined}
+        />
+      ) : (
+        <>
+          {/* Header Metadata & Capture Controls */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-7 space-y-5">
+            <div>
+              <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
+                <BookOpen className="w-5 h-5 text-emerald-700 shrink-0" />
+                <span>إعداد ورقة الامتحان لجميع المواد (من السابع إلى البكالوريا)</span>
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-slate-600 leading-relaxed">
+                يمكنك كتابة الأسئلة والفقرات يدوياً مباشرة بدون تصوير، أو تصوير/استيراد أي فقرة من الكتاب وإضافة الأسئلة وعلاماتها تحتها، ثم الانتقال إلى «معاينة الامتحان النهائي والتصدير».
+              </p>
+            </div>
+
+            {/* Structured exam_header Fields */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  اسم المدرسة
+                </label>
+                <input
+                  type="text"
+                  value={schoolName}
+                  onChange={(e) => setSchoolName(e.target.value)}
+                  placeholder="اسم المدرسة..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  الصف (السابع – البكالوريا)
+                </label>
+                <select
+                  value={grade}
+                  onChange={(e) => setGrade(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                >
+                  {SYRIAN_GRADE_LEVELS.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  المادة الدراسية
+                </label>
+                <select
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                >
+                  {SYRIAN_SUBJECTS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  عنوان الامتحان
+                </label>
+                <input
+                  type="text"
+                  value={examTitle}
+                  onChange={(e) => setExamTitle(e.target.value)}
+                  placeholder="امتحان فصلي / اختبار..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  مدة الامتحان
+                </label>
+                <input
+                  type="text"
+                  value={duration}
+                  onChange={(e) => setDuration(e.target.value)}
+                  placeholder="ساعة واحدة..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                />
+              </div>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) void handleFilesSelected(e.target.files);
+                e.target.value = '';
+              }}
+            />
+
+            {/* Capture & Manual Entry Controls */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setCaptureTarget(null);
+                  setIsCameraOpen(true);
+                }}
+                disabled={isExtracting}
+                className="p-3.5 rounded-xl border border-emerald-700 bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
+              >
+                <Camera className="w-4 h-4 shrink-0" />
+                <span>تصوير فقرة أو مسألة</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCaptureTarget(null);
+                  fileInputRef.current?.click();
+                }}
+                disabled={isExtracting}
+                className="p-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
+              >
+                <ImagePlus className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>استيراد صورة من الاستديو</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={addEmptyParagraph}
+                disabled={isExtracting}
+                className="p-3.5 rounded-xl border border-dashed border-emerald-600 bg-emerald-50/60 hover:bg-emerald-100/70 text-emerald-900 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>إضافة فقرة نصية يدوياً</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => addManualQuestionsSection(3)}
+                disabled={isExtracting}
+                className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-950 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+              >
+                <Plus className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>كتابة أسئلة بدون تصوير</span>
+              </button>
+            </div>
+
+            {isExtracting && (
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-3 text-sm text-emerald-950">
+                <Loader2 className="w-5 h-5 animate-spin text-emerald-700 shrink-0" />
+                <span>جارٍ تفريغ النص بدقة من الصورة...</span>
+              </div>
+            )}
+
+            {status && (
+              <div
+                className={`p-3.5 rounded-lg border text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                  status.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-red-50 border-red-200 text-red-900'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  {status.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                  )}
+                  <span className="leading-relaxed">{status.text}</span>
+                </div>
+                {status.type === 'error' &&
+                  failedPages.length > 0 &&
+                  !isExtracting && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void extractPassageFromImages(
+                            failedPages,
+                            failedTargetParaId
+                          )
+                        }
+                        className="px-3 py-1.5 text-xs font-semibold bg-red-700 text-white hover:bg-red-800 rounded-md"
+                      >
+                        إعادة المحاولة
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setParagraphs((prev) => {
+                            let usedFirstTarget = false;
+                            const nextList = [...prev];
+                            failedPages.forEach((fp, idx) => {
+                              if (!usedFirstTarget) {
+                                usedFirstTarget = true;
+                                const tIdx =
+                                  failedTargetParaId &&
+                                  failedTargetParaId !== '__NEW__'
+                                    ? nextList.findIndex(
+                                        (p) => p.id === failedTargetParaId
+                                      )
+                                    : failedTargetParaId !== '__NEW__'
+                                      ? nextList.findIndex(
+                                          (p) =>
+                                            !p.extracted_text.trim() &&
+                                            !p.sourceImageUrl
+                                        )
+                                      : -1;
+                                if (tIdx !== -1) {
+                                  nextList[tIdx] = {
+                                    ...nextList[tIdx],
+                                    sourceImageUrl: fp.dataUrl,
+                                  };
+                                  return;
+                                }
+                              }
+                              const n = nextList.length + 1;
+                              nextList.push({
+                                id: `para-man-${Date.now()}-${idx}`,
+                                paragraph_id: n,
+                                title: `الفقرة ${n}`,
+                                extracted_text: '',
+                                sourceImageUrl: fp.dataUrl,
+                                direction: 'auto',
+                                questions: [
+                                  {
+                                    id: `pq-man-${Date.now()}-${idx}`,
+                                    question_text: '',
+                                    marks: 2,
+                                    model_answer: '',
+                                  },
+                                ],
+                              });
+                            });
+                            return renumberParagraphs(nextList);
+                          });
+                          setFailedPages([]);
+                          setFailedTargetParaId(null);
+                          setStatus({
+                            type: 'success',
+                            text: 'تمت إضافة الصورة المحددة أدناه لكتابة النص أو تعديله يدوياً ومتابعة إعداد ورقة الامتحان.',
+                          });
+                        }}
+                        className="px-3 py-1.5 text-xs font-semibold bg-white text-red-900 border border-red-300 hover:bg-red-100 rounded-md"
+                      >
+                        كتابة النص يدوياً أمام الصورة
+                      </button>
+                    </div>
+                  )}
+              </div>
+            )}
+          </section>
+
+          {/* Extracted Paragraphs + Teacher Questions */}
+          {paragraphs.map((para) => (
+            <section
+              key={para.id}
+              className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                  <span className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold shrink-0 tabular-nums">
+                    فقرة {para.paragraph_id}
+                  </span>
+                  <input
+                    type="text"
+                    dir="auto"
+                    value={para.title || ''}
+                    onChange={(e) =>
+                      updateParagraph(para.id, { title: e.target.value })
+                    }
+                    placeholder="عنوان الفقرة أو القسم..."
+                    className="w-full min-w-0 px-3 py-1.5 text-sm font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-emerald-700"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-0.5 bg-slate-50 border border-slate-200 rounded-lg p-0.5 text-[11px]">
+                    {(
+                      [
+                        { id: 'auto', label: 'تلقائي' },
+                        { id: 'rtl', label: 'عربي' },
+                        { id: 'ltr', label: 'إنكليزي/علمي' },
+                      ] as const
+                    ).map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() =>
+                          updateParagraph(para.id, { direction: d.id })
+                        }
+                        className={`px-2 py-1 rounded-md font-medium ${
+                          para.direction === d.id
+                            ? 'bg-emerald-700 text-white'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        {d.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => removeParagraph(para.id)}
+                    className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg"
+                    title="حذف الفقرة"
+                    aria-label="حذف الفقرة"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                {para.sourceImageUrl && (
+                  <div className="md:col-span-3 rounded-lg border border-slate-200 bg-slate-50 p-2 space-y-2">
+                    <img
+                      src={para.sourceImageUrl}
+                      alt={`صورة الفقرة ${para.paragraph_id}`}
+                      className="w-full max-h-48 object-contain rounded bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCropSession({
+                          dataUrl: para.sourceImageUrl!,
+                          replaceParaId: para.id,
+                          isRecrop: true,
+                        })
+                      }
+                      className="w-full py-1.5 px-2 text-[11px] font-semibold text-emerald-800 bg-white hover:bg-emerald-50 border border-emerald-200 rounded-md flex items-center justify-center gap-1"
+                    >
+                      <Crop className="w-3 h-3 shrink-0" />
+                      <span>تحديد وقص الفقرة فقط</span>
+                    </button>
+                  </div>
+                )}
+
+                <div
+                  className={
+                    para.sourceImageUrl ? 'md:col-span-9' : 'md:col-span-12'
+                  }
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <label className="text-xs font-medium text-slate-600">
+                      نص الفقرة ({para.paragraph_id}) (اختياري — اتركه فارغاً للأسئلة المباشرة بدون نص):
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isExtracting}
+                        onClick={() => {
+                          setCaptureTarget(para.id);
+                          setIsCameraOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md disabled:opacity-50"
+                      >
+                        <Camera className="w-3 h-3 shrink-0" />
+                        <span>تصوير نص للفقرة ({para.paragraph_id})</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isExtracting}
+                        onClick={() => {
+                          setCaptureTarget(para.id);
+                          fileInputRef.current?.click();
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md disabled:opacity-50"
+                      >
+                        <ImagePlus className="w-3 h-3 text-emerald-700 shrink-0" />
+                        <span>استيراد صورة للفقرة ({para.paragraph_id})</span>
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    rows={para.extracted_text ? 6 : 3}
+                    dir={para.direction}
+                    value={para.extracted_text}
+                    onChange={(e) =>
+                      updateParagraph(para.id, {
+                        extracted_text: e.target.value,
+                      })
+                    }
+                    placeholder="اكتب نص الفقرة يدوياً هنا أو صوّرها/استوردها باستخدام الأزرار أعلاه، أو اتركه فارغاً واكتب الأسئلة مباشرة أدناه..."
+                    className="w-full p-3.5 text-sm leading-relaxed text-slate-900 bg-slate-50/70 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-emerald-700"
+                  />
+                </div>
+              </div>
+
+              {/* Questions beneath this paragraph */}
+              <div className="pt-3 border-t border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+                    أسئلة المدرس على الفقرة ({para.paragraph_id}) — ({para.questions.length} أسئلة):
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => addQuestionToParagraph(para.id, 1)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>إضافة سؤال</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => addQuestionToParagraph(para.id, 3)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0 text-emerald-700" />
+                      <span>+ 3 أسئلة</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  {para.questions.map((q, qIdx) => (
+                    <div
+                      key={q.id}
+                      className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                          <span className="w-7 h-7 rounded-md bg-white border border-slate-200 text-emerald-800 text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
+                            س{qIdx + 1}
+                          </span>
+                          <input
+                            type="text"
+                            dir="auto"
+                            value={q.question_text}
+                            onChange={(e) =>
+                              updateQuestion(para.id, q.id, {
+                                question_text: e.target.value,
+                              })
+                            }
+                            placeholder="اكتب نص السؤال الخاص بهذه الفقرة..."
+                            className="w-full min-w-0 px-3 py-1.5 text-sm text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-end gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateQuestion(para.id, q.id, {
+                                marks:
+                                  clampScore(Number(q.marks) - 0.5, 500) || 0.5,
+                              })
+                            }
+                            className="w-7 h-8 bg-white border border-slate-200 hover:bg-slate-100 rounded-md text-sm font-semibold"
+                          >
+                            -
+                          </button>
+                          <input
+                            type="number"
+                            min={0.5}
+                            max={500}
+                            step={0.5}
+                            value={q.marks}
+                            onChange={(e) =>
+                              updateQuestion(para.id, q.id, {
+                                marks: Math.max(
+                                  0.5,
+                                  Number(e.target.value) || 0.5
+                                ),
+                              })
+                            }
+                            className="w-16 h-8 text-center text-sm font-bold text-emerald-900 bg-white border border-slate-300 rounded-md tabular-nums"
+                            aria-label="علامة السؤال"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateQuestion(para.id, q.id, {
+                                marks: Math.min(500, Number(q.marks) + 0.5),
+                              })
+                            }
+                            className="w-7 h-8 bg-white border border-slate-200 hover:bg-slate-100 rounded-md text-sm font-semibold"
+                          >
+                            +
+                          </button>
+                          <span className="text-xs text-slate-500">علامة</span>
+
+                          {para.questions.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeQuestion(para.id, q.id)}
+                              className="p-1.5 text-slate-400 hover:text-red-700 rounded-md"
+                              aria-label="حذف السؤال"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <input
+                        type="text"
+                        dir="auto"
+                        value={q.model_answer || ''}
+                        onChange={(e) =>
+                          updateQuestion(para.id, q.id, {
+                            model_answer: e.target.value,
+                          })
+                        }
+                        placeholder="الإجابة النموذجية المختصرة (اختياري)..."
+                        className="w-full px-3 py-1.5 text-xs text-slate-700 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-700"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          ))}
+
+          {/* Quick Add More Paragraphs Bar (Right below the last paragraph!) */}
+          <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs sm:text-sm font-bold text-slate-900 tabular-nums">
+                إضافة فقرات أخرى للامتحان (المضاف حالياً: {paragraphs.length} فقرة)
+              </div>
+              {paragraphs.length < 6 && (
+                <button
+                  type="button"
+                  onClick={ensureSixParagraphs}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-lg"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>تجهيز {6 - paragraphs.length} فقرات متبقية للوصول إلى 6</span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCaptureTarget('__NEW__');
+                  setIsCameraOpen(true);
+                }}
+                disabled={isExtracting}
+                className="p-3 rounded-xl border border-emerald-700 bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
+              >
+                <Camera className="w-4 h-4 shrink-0" />
+                <span>تصوير الفقرة ({paragraphs.length + 1})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCaptureTarget('__NEW__');
+                  fileInputRef.current?.click();
+                }}
+                disabled={isExtracting}
+                className="p-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
+              >
+                <ImagePlus className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>استيراد صورة فقرة ({paragraphs.length + 1})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={addEmptyParagraph}
+                disabled={isExtracting}
+                className="p-3 rounded-xl border border-dashed border-emerald-600 bg-emerald-50/60 hover:bg-emerald-100/70 text-emerald-900 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>إضافة فقرة نصية يدوياً</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => addManualQuestionsSection(3)}
+                disabled={isExtracting}
+                className="p-3 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-950 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+              >
+                <Plus className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>كتابة أسئلة بدون تصوير</span>
+              </button>
+            </div>
+          </section>
+
+          {/* Proceed to Final Exam Preview CTA */}
+          {paragraphs.length > 0 && (
+            <section className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5 text-xs sm:text-sm text-emerald-950 tabular-nums">
+                <div className="font-bold">
+                  جاهز لتنسيق الورقة النهائية بمقاس A4
+                </div>
+                <div className="text-emerald-900">
+                  الفقرات: <strong>{paragraphs.length}</strong> · الأسئلة:{' '}
+                  <strong>{totalQuestionsCount || paragraphs.reduce((s, p) => s + p.questions.length, 0)}</strong> · مجموع العلامات الكلي:{' '}
+                  <strong>{totalMarks} علامة</strong>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setViewMode('preview')}
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl transition-colors shrink-0"
+              >
+                <Eye className="w-4 h-4 shrink-0" />
+                <span>معاينة الامتحان النهائي والتصدير</span>
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+              </button>
+            </section>
+          )}
+        </>
+      )}
+
+      <CameraModal
+        isOpen={isCameraOpen}
+        onClose={() => {
+          setCaptureTarget(null);
+          setIsCameraOpen(false);
+        }}
+        title={
+          captureTargetParaId && captureTargetParaId !== '__NEW__'
+            ? `تصوير نص للفقرة (${
+                paragraphs.find((p) => p.id === captureTargetParaId)
+                  ?.paragraph_id ?? 1
+              })`
+            : 'تصوير فقرة أو مسألة وتحديد النص فقط'
+        }
+        onCapture={async (captured) => {
+          const currentTarget = captureTargetParaIdRef.current;
+          setCaptureTarget(null);
+          setIsCameraOpen(false);
+          const page: ExamPageImage = {
+            id: `bk-cam-${Date.now()}`,
+            dataUrl: captured.dataUrl,
+            mimeType: captured.mimeType,
+            base64: captured.base64,
+            rotation: 0,
+          };
+          await extractPassageFromImages([page], currentTarget);
+        }}
+      />
+
+      <ImageCropModal
+        isOpen={cropSession !== null}
+        sourceDataUrl={cropSession?.dataUrl || null}
+        title={
+          cropSession?.replaceParaId
+            ? `تحديد النص المراد استخراجه للفقرة (${
+                paragraphs.find((p) => p.id === cropSession.replaceParaId)
+                  ?.paragraph_id ?? 1
+              })`
+            : 'تحديد النص المراد استخراجه فقط'
+        }
+        onClose={() => {
+          setCaptureTarget(null);
+          setCropSession(null);
+        }}
+        onConfirm={async (cropped) => {
+          const replaceParaId = cropSession?.replaceParaId;
+          const isRecrop = cropSession?.isRecrop;
+          const pendingTarget = captureTargetParaIdRef.current;
+          setCaptureTarget(null);
+          setCropSession(null);
+
+          if (replaceParaId && isRecrop) {
+            setIsExtracting(true);
+            setStatus(null);
+            try {
+              let nextTitle: string | undefined;
+              let nextBody = '';
+              let nextIsAr = true;
+
+              try {
+                if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                  throw new Error('Failed to fetch');
+                }
+                const res = await fetch('/api/extract-book-passage', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    subject,
+                    gradeLevel: grade,
+                    image: {
+                      mimeType: cropped.mimeType,
+                      base64: cropped.base64,
+                    },
+                  }),
+                });
+                const data = await safeReadApiJson<{
+                  extracted_text?: string;
+                  passage: {
+                    title?: string;
+                    bodyText?: string;
+                    isArabic?: boolean;
+                  };
+                }>(res);
+                nextTitle = (data.passage.title || '').trim() || undefined;
+                nextBody = (
+                  data.passage.bodyText ||
+                  data.extracted_text ||
+                  ''
+                ).trim();
+                nextIsAr = data.passage.isArabic !== false;
+              } catch (apiErr) {
+                if (!shouldFallbackToLocalOcr(apiErr)) {
+                  throw apiErr;
+                }
+                const localRes = await runLocalPassageOcr(cropped.dataUrl);
+                if (!localRes.has_text) {
+                  throw new Error('لم يظهر نص واضح بعد القص.');
+                }
+                nextTitle = localRes.passage.title.trim() || undefined;
+                nextBody = (
+                  localRes.passage.bodyText || localRes.extracted_text
+                ).trim();
+                nextIsAr = localRes.passage.isArabic;
+              }
+
+              updateParagraph(replaceParaId, {
+                sourceImageUrl: cropped.dataUrl,
+                title: nextTitle,
+                extracted_text: nextBody,
+                direction: nextIsAr ? 'rtl' : 'ltr',
+              });
+              setStatus({
+                type: 'success',
+                text: 'تم قص النص وإعادة تفريغه بنجاح.',
+              });
+            } catch (err) {
+              setStatus({
+                type: 'error',
+                text:
+                  err instanceof Error
+                    ? err.message
+                    : 'تعذر استخراج النص بعد القص.',
+              });
+            } finally {
+              setIsExtracting(false);
+            }
+          } else {
+            const page: ExamPageImage = {
+              id: `bk-crop-${Date.now()}`,
+              dataUrl: cropped.dataUrl,
+              mimeType: cropped.mimeType,
+              base64: cropped.base64,
+              rotation: 0,
+            };
+            await extractPassageFromImages(
+              [page],
+              replaceParaId ?? pendingTarget
+            );
+          }
+        }}
+      />
+    </div>
+  );
+};

@@ -1,0 +1,642 @@
+import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { Loader2 } from 'lucide-react';
+import type {
+  ExamPageImage,
+  Rubric,
+  StudentExamResult,
+  TeacherProfile,
+} from './types';
+import { SYRIAN_RUBRIC_PRESETS, SYRIAN_GRADE_LEVELS } from './data/syrianPresets';
+import { auth } from './firebase';
+import { AuthScreen } from './components/AuthScreen';
+import { Header, type AppView } from './components/Header';
+import { BottomToolbar } from './components/BottomToolbar';
+import { TeacherGuideModal } from './components/TeacherGuideModal';
+import { AccountModal } from './components/AccountModal';
+import { SimplifiedGradingFlow } from './components/SimplifiedGradingFlow';
+import {
+  HandwritingToPrintConverter,
+  type PrintedItem,
+} from './components/HandwritingToPrintConverter';
+import { ResultsLedger } from './components/ResultsLedger';
+import { ArchitectureBlueprint } from './components/ArchitectureBlueprint';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { exportResultsToExcel } from './utils/excelExport';
+import { prewarmOfflineOcr } from './utils/localOcr';
+import {
+  deleteResultFromFirestore,
+  fetchResultsFromFirestore,
+  fetchRubricsFromFirestore,
+  fetchTeacherProfileFromFirestore,
+  getSavedTeacherSession,
+  logoutTeacherAccount,
+  saveResultToFirestore,
+  saveRubricToFirestore,
+  saveTeacherSession,
+  updateTeacherProfileInFirestore,
+  type TeacherSession,
+} from './utils/firebaseService';
+import {
+  enqueueOfflineMutation,
+  flushOfflineQueue,
+  loadLocalSnapshot,
+  persistLocalProfile,
+  persistLocalResults,
+  persistLocalRubrics,
+  upsertLocalResultList,
+  upsertLocalRubricList,
+} from './utils/offlineStore';
+
+const DEFAULT_PROFILE: TeacherProfile = {
+  teacherName: '',
+  schoolName: '',
+  governorate: 'دمشق',
+  defaultSubject: 'التربية الدينية الإسلامية',
+};
+
+function mergeById<T extends { id: string }>(primary: T[], secondary: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of secondary) map.set(item.id, item);
+  for (const item of primary) map.set(item.id, item);
+  return Array.from(map.values());
+}
+
+export default function App() {
+  const [teacherSession, setTeacherSession] = useState<TeacherSession | null>(
+    () => getSavedTeacherSession()
+  );
+  const [activeView, setActiveView] = useState<AppView>('flow');
+  const [rubrics, setRubrics] = useState<Rubric[]>(SYRIAN_RUBRIC_PRESETS);
+  const [activeRubricId, setActiveRubricId] = useState<string>(
+    SYRIAN_RUBRIC_PRESETS[0].id
+  );
+  const [results, setResults] = useState<StudentExamResult[]>([]);
+  const [profile, setProfile] = useState<TeacherProfile>(() => {
+    const saved = getSavedTeacherSession();
+    return saved
+      ? {
+          teacherName: saved.fullName,
+          schoolName: saved.schoolName,
+          governorate: saved.governorate || 'دمشق',
+          defaultSubject: saved.subject,
+        }
+      : DEFAULT_PROFILE;
+  });
+  const [editingResult, setEditingResult] = useState<StudentExamResult | null>(
+    null
+  );
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [isAccountOpen, setIsAccountOpen] = useState(false);
+  const [printSourcePages, setPrintSourcePages] = useState<ExamPageImage[]>([]);
+  const [printSubMode, setPrintSubMode] = useState<'handwriting' | 'book_a4'>(
+    'book_a4'
+  );
+  const [flowInitialStep, setFlowInitialStep] = useState<1 | 2 | 3 | 4>(1);
+  const [isLoading, setIsLoading] = useState(true);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [justSyncedCount, setJustSyncedCount] = useState(0);
+
+  const syncWithBackendAndFirestore = useCallback(
+    async (session: TeacherSession, showNotification = false) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return;
+      }
+      setIsSyncing(true);
+      try {
+        // 1. Flush offline server queue
+        const { syncedCount, remainingQueue } = await flushOfflineQueue();
+        setPendingSyncCount(remainingQueue.length);
+
+        // 2. Fetch from Firestore (owner-scoped) if Firebase Auth user is active
+        const [fsProfile, fsRubrics, fsResults] = await Promise.all([
+          fetchTeacherProfileFromFirestore(session.uid),
+          fetchRubricsFromFirestore(session.uid),
+          fetchResultsFromFirestore(session.uid),
+        ]);
+
+        if (fsProfile) {
+          setTeacherSession(fsProfile);
+          const mergedProfile: TeacherProfile = {
+            teacherName: fsProfile.fullName,
+            schoolName: fsProfile.schoolName,
+            governorate: fsProfile.governorate || 'دمشق',
+            defaultSubject: fsProfile.subject,
+          };
+          setProfile(mergedProfile);
+          await persistLocalProfile(mergedProfile);
+        }
+
+        // 3. Also reconcile with local Express endpoints seamlessly
+        const [rubricsRes, resultsRes] = await Promise.all([
+          fetch('/api/rubrics').catch(() => null),
+          fetch('/api/results').catch(() => null),
+        ]);
+
+        const apiRubrics: Rubric[] =
+          rubricsRes && rubricsRes.ok
+            ? ((await rubricsRes.json()).rubrics as Rubric[]) || []
+            : [];
+        const apiResults: StudentExamResult[] =
+          resultsRes && resultsRes.ok
+            ? ((await resultsRes.json()).results as StudentExamResult[]) || []
+            : [];
+
+        if (
+          (fsRubrics.length > 0 || apiRubrics.length > 0) &&
+          remainingQueue.every((m) => m.type !== 'save_rubric')
+        ) {
+          const mergedRubrics = mergeById(
+            fsRubrics,
+            mergeById(apiRubrics, SYRIAN_RUBRIC_PRESETS)
+          );
+          setRubrics(mergedRubrics);
+          await persistLocalRubrics(mergedRubrics);
+        }
+
+        if (
+          (fsResults.length > 0 || apiResults.length > 0) &&
+          remainingQueue.every(
+            (m) => m.type !== 'save_result' && m.type !== 'delete_result'
+          )
+        ) {
+          const mergedResults = mergeById(fsResults, apiResults);
+          setResults(mergedResults);
+          await persistLocalResults(mergedResults);
+        }
+
+        if (showNotification && syncedCount > 0) {
+          setJustSyncedCount(syncedCount);
+          setTimeout(() => setJustSyncedCount(0), 4000);
+        }
+      } catch {
+        // Offline or unreachable — IndexedDB + Firestore cache remains active
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    []
+  );
+
+  // Sync Firebase Auth state when available (without clearing localStorage session offline!)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser && !getSavedTeacherSession()) {
+        void fetchTeacherProfileFromFirestore(fbUser.uid).then((prof) => {
+          if (prof) {
+            setTeacherSession(prof);
+            setProfile({
+              teacherName: prof.fullName,
+              schoolName: prof.schoolName,
+              governorate: prof.governorate || 'دمشق',
+              defaultSubject: prof.subject,
+            });
+          }
+        });
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    if (!teacherSession) {
+      setIsLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoading(true);
+
+    const initOfflineFirst = async () => {
+      const snapshot = await loadLocalSnapshot({
+        teacherName: teacherSession.fullName,
+        schoolName: teacherSession.schoolName,
+        governorate: teacherSession.governorate || 'دمشق',
+        defaultSubject: teacherSession.subject,
+      });
+
+      if (!cancelled) {
+        const subjectMatch =
+          snapshot.rubrics.find((r) => r.subject === teacherSession.subject) ||
+          snapshot.rubrics[0];
+        setRubrics(snapshot.rubrics);
+        setActiveRubricId(subjectMatch?.id || SYRIAN_RUBRIC_PRESETS[0].id);
+        setResults(snapshot.results);
+        setProfile({
+          ...snapshot.profile,
+          teacherName: snapshot.profile.teacherName || teacherSession.fullName,
+          defaultSubject: teacherSession.subject,
+        });
+        setPendingSyncCount(snapshot.queue.length);
+        setIsLoading(false);
+      }
+
+      if (!cancelled && (typeof navigator === 'undefined' || navigator.onLine)) {
+        await syncWithBackendAndFirestore(teacherSession, false);
+      }
+    };
+
+    void initOfflineFirst();
+
+    const warmTimer = setTimeout(() => {
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        void prewarmOfflineOcr().then((ok) => {
+          if (ok && typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('sullam:offline-ocr-ready'));
+          }
+        });
+      }
+    }, 1800);
+
+    const handleOnline = () => {
+      void syncWithBackendAndFirestore(teacherSession, true);
+      void prewarmOfflineOcr().then((ok) => {
+        if (ok && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('sullam:offline-ocr-ready'));
+        }
+      });
+    };
+
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(warmTimer);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [teacherSession, syncWithBackendAndFirestore]);
+
+  const handleAuthenticated = async (session: TeacherSession) => {
+    saveTeacherSession(session);
+    setTeacherSession(session);
+    const nextProf: TeacherProfile = {
+      teacherName: session.fullName,
+      schoolName: session.schoolName,
+      governorate: session.governorate || 'دمشق',
+      defaultSubject: session.subject,
+    };
+    setProfile(nextProf);
+    await persistLocalProfile(nextProf);
+    setActiveView('flow');
+  };
+
+  const handleLogout = async () => {
+    await logoutTeacherAccount();
+    setTeacherSession(null);
+    setEditingResult(null);
+    setActiveView('flow');
+  };
+
+  const handleSaveRubric = async (rubric: Rubric) => {
+    if (!teacherSession) return;
+    const enforcedRubric: Rubric = {
+      ...rubric,
+      subject: teacherSession.subject,
+    };
+
+    const nextLocal = upsertLocalRubricList(rubrics, enforcedRubric);
+    setRubrics(nextLocal);
+    setActiveRubricId(enforcedRubric.id);
+    await persistLocalRubrics(nextLocal);
+
+    // Save to Firestore (auto-queued offline via enableIndexedDbPersistence)
+    void saveRubricToFirestore(
+      teacherSession.uid,
+      enforcedRubric,
+      teacherSession.subject
+    );
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const q = await enqueueOfflineMutation({
+        type: 'save_rubric',
+        payload: enforcedRubric,
+      });
+      setPendingSyncCount(q.length);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/rubrics', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rubric: enforcedRubric }),
+      });
+      if (!res.ok) throw new Error('offline-fallback');
+      const data = await res.json();
+      if (Array.isArray(data.rubrics)) {
+        setRubrics(data.rubrics);
+        await persistLocalRubrics(data.rubrics);
+      }
+      if (data.rubric?.id) {
+        setActiveRubricId(data.rubric.id);
+      }
+    } catch {
+      const q = await enqueueOfflineMutation({
+        type: 'save_rubric',
+        payload: enforcedRubric,
+      });
+      setPendingSyncCount(q.length);
+    }
+  };
+
+  const handleSaveResult = async (result: StudentExamResult) => {
+    if (!teacherSession) return;
+    const nextLocal = upsertLocalResultList(results, result);
+    setResults(nextLocal);
+    await persistLocalResults(nextLocal);
+
+    // Save to Firestore (auto-queued offline via enableIndexedDbPersistence)
+    void saveResultToFirestore(teacherSession.uid, result);
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const q = await enqueueOfflineMutation({
+        type: 'save_result',
+        payload: result,
+      });
+      setPendingSyncCount(q.length);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/results', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ result }),
+      });
+      if (!res.ok) throw new Error('offline-fallback');
+      const data = await res.json();
+      if (Array.isArray(data.results)) {
+        setResults(data.results);
+        await persistLocalResults(data.results);
+      }
+    } catch {
+      const q = await enqueueOfflineMutation({
+        type: 'save_result',
+        payload: result,
+      });
+      setPendingSyncCount(q.length);
+    }
+  };
+
+  const handleDeleteResult = async (id: string) => {
+    if (!teacherSession) return;
+    const nextLocal = results.filter((r) => r.id !== id);
+    setResults(nextLocal);
+    await persistLocalResults(nextLocal);
+
+    void deleteResultFromFirestore(teacherSession.uid, id);
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const q = await enqueueOfflineMutation({
+        type: 'delete_result',
+        payload: { id },
+      });
+      setPendingSyncCount(q.length);
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/results/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error('offline-fallback');
+      const data = await res.json();
+      if (Array.isArray(data.results)) {
+        setResults(data.results);
+        await persistLocalResults(data.results);
+      }
+    } catch {
+      const q = await enqueueOfflineMutation({
+        type: 'delete_result',
+        payload: { id },
+      });
+      setPendingSyncCount(q.length);
+    }
+  };
+
+  const handleSaveProfile = async (nextProfile: TeacherProfile) => {
+    if (!teacherSession) return;
+    const lockedProfile: TeacherProfile = {
+      ...nextProfile,
+      defaultSubject: teacherSession.subject,
+    };
+    setProfile(lockedProfile);
+    await persistLocalProfile(lockedProfile);
+
+    const updatedSession = await updateTeacherProfileInFirestore(
+      teacherSession,
+      lockedProfile
+    );
+    setTeacherSession(updatedSession);
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const q = await enqueueOfflineMutation({
+        type: 'save_profile',
+        payload: lockedProfile,
+      });
+      setPendingSyncCount(q.length);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile: lockedProfile }),
+      });
+      if (!res.ok) throw new Error('offline-fallback');
+      const data = await res.json();
+      if (data.profile) {
+        setProfile({
+          ...data.profile,
+          defaultSubject: teacherSession.subject,
+        });
+        await persistLocalProfile({
+          ...data.profile,
+          defaultSubject: teacherSession.subject,
+        });
+      }
+    } catch {
+      const q = await enqueueOfflineMutation({
+        type: 'save_profile',
+        payload: lockedProfile,
+      });
+      setPendingSyncCount(q.length);
+    }
+  };
+
+  const handleQuickExport = () => {
+    if (results.length === 0) {
+      setActiveView('results');
+      return;
+    }
+    const activeRubricResults = results.filter(
+      (r) => r.rubricId === activeRubricId
+    );
+    const listToExport =
+      activeRubricResults.length > 0 ? activeRubricResults : results;
+    const targetRubric = rubrics.find(
+      (r) => r.id === listToExport[0].rubricId
+    );
+    exportResultsToExcel(listToExport, targetRubric, profile);
+  };
+
+  // Bypass AuthScreen completely whenever localStorage session exists (online OR offline!)
+  if (!teacherSession) {
+    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  return (
+    <div className="min-h-screen w-full overflow-x-hidden flex flex-col bg-slate-50 text-slate-900">
+      <Header
+        activeView={activeView}
+        onNavigate={(view) => {
+          if (view !== 'flow') setEditingResult(null);
+          setActiveView(view);
+        }}
+        resultsCount={results.length}
+        onQuickExport={handleQuickExport}
+        teacherName={teacherSession.fullName}
+        lockedSubject={teacherSession.subject}
+        onLogout={handleLogout}
+      />
+
+      <main className="flex-1 w-full pb-20">
+        {isLoading ? (
+          <div className="max-w-7xl mx-auto px-4 py-16 flex items-center justify-center gap-3 text-slate-600 text-sm">
+            <Loader2 className="w-5 h-5 animate-spin text-emerald-700" />
+            <span>جارٍ تحميل سلالم التصحيح وسجل النتائج...</span>
+          </div>
+        ) : (
+          <>
+            {activeView === 'flow' && (
+              <SimplifiedGradingFlow
+                key={`${teacherSession.uid}-${editingResult ? editingResult.id : `new-flow-${flowInitialStep}`}`}
+                rubrics={rubrics}
+                activeRubricId={activeRubricId}
+                defaultSubject={teacherSession.subject}
+                lockedSubject={teacherSession.subject}
+                profile={profile}
+                initialStep={flowInitialStep}
+                onSelectRubric={setActiveRubricId}
+                onSaveRubric={handleSaveRubric}
+                editingResult={editingResult}
+                onCancelEdit={() => setEditingResult(null)}
+                onSaveResult={handleSaveResult}
+                onGoToResults={() => setActiveView('results')}
+                onOpenPrintConverter={(pages) => {
+                  setPrintSourcePages(pages);
+                  setPrintSubMode('handwriting');
+                  setActiveView('print');
+                }}
+                onOpenBookA4Builder={(pages) => {
+                  setPrintSourcePages(pages);
+                  setPrintSubMode('book_a4');
+                  setActiveView('print');
+                }}
+              />
+            )}
+
+            {activeView === 'print' && (
+              <HandwritingToPrintConverter
+                key={`print-${printSubMode}`}
+                profile={profile}
+                sharedSourcePages={printSourcePages}
+                initialSubMode={printSubMode}
+                onSaveBookRubric={async (rubric) => {
+                  await handleSaveRubric({
+                    ...rubric,
+                    subject: teacherSession.subject,
+                  });
+                  setFlowInitialStep(2);
+                  setActiveView('flow');
+                }}
+                onConvertItemsToRubric={async (title, items: PrintedItem[]) => {
+                  const active =
+                    rubrics.find((r) => r.id === activeRubricId) || rubrics[0];
+                  const count = items.length;
+                  const target = 100;
+                  const halfTotal = target * 2;
+                  const baseHalf = Math.floor(halfTotal / Math.max(1, count));
+                  const remHalf = halfTotal - baseHalf * count;
+                  const now = new Date().toISOString();
+
+                  const newRubric: Rubric = {
+                    id: `rubric-print-${Date.now()}`,
+                    title: title || 'سلم من النص المطبوع',
+                    gradeLevel: active?.gradeLevel || SYRIAN_GRADE_LEVELS[2],
+                    subject: teacherSession.subject,
+                    totalMarks: target,
+                    passPercentage: 40,
+                    createdAt: now,
+                    updatedAt: now,
+                    questions: items.map((item, idx) => ({
+                      id: `q-pr-${Date.now()}-${idx}`,
+                      order: idx + 1,
+                      title: `${item.number ? `${item.number}- ` : ''}${item.text}`,
+                      category: 'essay',
+                      maxMarks: Math.max(0.5, (baseHalf + (idx < remHalf ? 1 : 0)) / 2),
+                      modelAnswer: item.text,
+                      gradingNotes: '',
+                    })),
+                  };
+                  await handleSaveRubric(newRubric);
+                  setFlowInitialStep(2);
+                  setActiveView('flow');
+                }}
+              />
+            )}
+
+            {activeView === 'results' && (
+              <ResultsLedger
+                results={results}
+                rubrics={rubrics}
+                activeRubricId={activeRubricId}
+                profile={profile}
+                onEditResult={(res) => {
+                  setEditingResult(res);
+                  setActiveRubricId(res.rubricId);
+                  setActiveView('flow');
+                }}
+                onDeleteResult={handleDeleteResult}
+                onStartGrading={() => setActiveView('flow')}
+              />
+            )}
+
+            {activeView === 'architecture' && <ArchitectureBlueprint />}
+          </>
+        )}
+      </main>
+
+      <OfflineIndicator
+        pendingSyncCount={pendingSyncCount}
+        isSyncing={isSyncing}
+        justSyncedCount={justSyncedCount}
+      />
+
+      <BottomToolbar
+        resultsCount={results.length}
+        onExportExcel={handleQuickExport}
+        onOpenGuide={() => setIsGuideOpen(true)}
+        onOpenAccount={() => setIsAccountOpen(true)}
+      />
+
+      <TeacherGuideModal
+        isOpen={isGuideOpen}
+        onClose={() => setIsGuideOpen(false)}
+      />
+
+      <AccountModal
+        isOpen={isAccountOpen}
+        onClose={() => setIsAccountOpen(false)}
+        profile={profile}
+        onSaveProfile={handleSaveProfile}
+        rubricsCount={rubrics.length}
+        resultsCount={results.length}
+        lockedSubject={teacherSession.subject}
+        onLogout={handleLogout}
+      />
+    </div>
+  );
+}

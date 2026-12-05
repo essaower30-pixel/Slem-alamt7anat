@@ -1,0 +1,250 @@
+{
+  "entities": {
+    "TeacherAccount": {
+      "title": "TeacherAccount",
+      "description": "Registered teacher account profile with locked subject",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "contact": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 120
+        },
+        "schoolName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "governorate": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "subject",
+        "contact",
+        "schoolName",
+        "governorate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RubricDoc": {
+      "title": "RubricDoc",
+      "description": "Grading rubric created and owned by a teacher for their locked subject",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "gradeLevel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "totalMarks": {
+          "type": "number"
+        },
+        "passPercentage": {
+          "type": "number"
+        },
+        "questions": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "gradeLevel",
+        "section",
+        "subject",
+        "totalMarks",
+        "passPercentage",
+        "questions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ResultDoc": {
+      "title": "ResultDoc",
+      "description": "Student graded exam result belonging to a teacher",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rubricId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rubricTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "gradeLevel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "examNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "section": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "totalScore": {
+          "type": "number"
+        },
+        "maxTotalMarks": {
+          "type": "number"
+        },
+        "percentage": {
+          "type": "number"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "gradeLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "questionResults": {
+          "type": "array"
+        },
+        "teacherNotes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "gradedAt": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "rubricId",
+        "rubricTitle",
+        "gradeLevel",
+        "studentName",
+        "examNumber",
+        "section",
+        "totalScore",
+        "maxTotalMarks",
+        "percentage",
+        "passed",
+        "gradeLabel",
+        "questionResults",
+        "teacherNotes",
+        "gradedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/teachers/{teacherId}": {
+      "schema": {
+        "$ref": "#/entities/TeacherAccount"
+      },
+      "description": "Teacher profile containing full name, contact, school, governorate, and immutable subject"
+    },
+    "/rubrics/{rubricId}": {
+      "schema": {
+        "$ref": "#/entities/RubricDoc"
+      },
+      "description": "Grading rubrics created by an authenticated teacher"
+    },
+    "/results/{resultId}": {
+      "schema": {
+        "$ref": "#/entities/ResultDoc"
+      },
+      "description": "Student exam grading records belonging to an authenticated teacher"
+    }
+  }
+}

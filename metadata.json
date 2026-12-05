@@ -1,0 +1,10 @@
+{
+  "name": "سُلّم - مصحح أوراق التربية الدينية",
+  "description": "تطبيق لتصحيح أوراق امتحانات مادة التربية الدينية للمنهاج السوري وفق سلم العلامات، مع تصوير الأوراق وحفظ النتائج وتصديرها بملفات إكسل.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

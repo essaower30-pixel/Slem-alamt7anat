@@ -1,0 +1,275 @@
+import { SYRIAN_RUBRIC_PRESETS } from '../data/syrianPresets';
+import type { Rubric, StudentExamResult, TeacherProfile } from '../types';
+
+const DB_NAME = 'sullam_offline_db_v1';
+const DB_VERSION = 1;
+const STORE_NAME = 'kv_store';
+
+const KEYS = {
+  rubrics: 'rubrics',
+  results: 'results',
+  profile: 'profile',
+  queue: 'sync_queue',
+} as const;
+
+export type OfflineMutation =
+  | {
+      id: string;
+      type: 'save_rubric';
+      payload: Rubric;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      type: 'save_result';
+      payload: StudentExamResult;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      type: 'delete_result';
+      payload: { id: string };
+      createdAt: string;
+    }
+  | {
+      id: string;
+      type: 'save_profile';
+      payload: TeacherProfile;
+      createdAt: string;
+    };
+
+function openDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbGet<T>(key: string): Promise<T | null> {
+  const db = await openDb();
+  if (db) {
+    try {
+      const val = await new Promise<T | null>((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.get(key);
+        req.onsuccess = () => resolve((req.result as T) ?? null);
+        req.onerror = () => resolve(null);
+      });
+      if (val !== null) return val;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  try {
+    const raw = localStorage.getItem(`sullam_ls_${key}`);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function idbSet<T>(key: string, value: T): Promise<void> {
+  const db = await openDb();
+  if (db) {
+    try {
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.put(value, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  try {
+    localStorage.setItem(`sullam_ls_${key}`, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota issues cleanly
+  }
+}
+
+export async function loadLocalSnapshot(defaultProfile: TeacherProfile): Promise<{
+  rubrics: Rubric[];
+  results: StudentExamResult[];
+  profile: TeacherProfile;
+  queue: OfflineMutation[];
+}> {
+  const [storedRubrics, storedResults, storedProfile, storedQueue] =
+    await Promise.all([
+      idbGet<Rubric[]>(KEYS.rubrics),
+      idbGet<StudentExamResult[]>(KEYS.results),
+      idbGet<TeacherProfile>(KEYS.profile),
+      idbGet<OfflineMutation[]>(KEYS.queue),
+    ]);
+
+  return {
+    rubrics:
+      Array.isArray(storedRubrics) && storedRubrics.length > 0
+        ? storedRubrics
+        : SYRIAN_RUBRIC_PRESETS,
+    results: Array.isArray(storedResults) ? storedResults : [],
+    profile: storedProfile || defaultProfile,
+    queue: Array.isArray(storedQueue) ? storedQueue : [],
+  };
+}
+
+export async function persistLocalRubrics(rubrics: Rubric[]): Promise<void> {
+  await idbSet(KEYS.rubrics, rubrics);
+}
+
+export async function persistLocalResults(
+  results: StudentExamResult[]
+): Promise<void> {
+  await idbSet(KEYS.results, results);
+}
+
+export async function persistLocalProfile(
+  profile: TeacherProfile
+): Promise<void> {
+  await idbSet(KEYS.profile, profile);
+}
+
+export async function getOfflineQueue(): Promise<OfflineMutation[]> {
+  const q = await idbGet<OfflineMutation[]>(KEYS.queue);
+  return Array.isArray(q) ? q : [];
+}
+
+export async function enqueueOfflineMutation(
+  mutation: Omit<OfflineMutation, 'id' | 'createdAt'>
+): Promise<OfflineMutation[]> {
+  const existing = await getOfflineQueue();
+  const nextItem: OfflineMutation = {
+    ...(mutation as OfflineMutation),
+    id: `mut-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: new Date().toISOString(),
+  };
+
+  // Deduplicate redundant profile/rubric/result updates cleanly
+  let filtered = existing;
+  if (nextItem.type === 'save_profile') {
+    filtered = existing.filter((m) => m.type !== 'save_profile');
+  } else if (nextItem.type === 'save_rubric') {
+    filtered = existing.filter(
+      (m) => !(m.type === 'save_rubric' && m.payload.id === nextItem.payload.id)
+    );
+  } else if (nextItem.type === 'save_result') {
+    filtered = existing.filter(
+      (m) => !(m.type === 'save_result' && m.payload.id === nextItem.payload.id)
+    );
+  } else if (nextItem.type === 'delete_result') {
+    filtered = existing.filter(
+      (m) =>
+        !(
+          (m.type === 'save_result' || m.type === 'delete_result') &&
+          m.payload.id === nextItem.payload.id
+        )
+    );
+  }
+
+  const nextQueue = [...filtered, nextItem];
+  await idbSet(KEYS.queue, nextQueue);
+  return nextQueue;
+}
+
+export async function flushOfflineQueue(): Promise<{
+  syncedCount: number;
+  remainingQueue: OfflineMutation[];
+}> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const remainingQueue = await getOfflineQueue();
+    return { syncedCount: 0, remainingQueue };
+  }
+
+  const queue = await getOfflineQueue();
+  if (queue.length === 0) {
+    return { syncedCount: 0, remainingQueue: [] };
+  }
+
+  const remaining: OfflineMutation[] = [];
+  let syncedCount = 0;
+
+  for (let i = 0; i < queue.length; i++) {
+    const item = queue[i];
+    try {
+      let res: Response;
+      if (item.type === 'save_rubric') {
+        res = await fetch('/api/rubrics', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rubric: item.payload }),
+        });
+      } else if (item.type === 'save_result') {
+        res = await fetch('/api/results', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ result: item.payload }),
+        });
+      } else if (item.type === 'delete_result') {
+        res = await fetch(
+          `/api/results/${encodeURIComponent(item.payload.id)}`,
+          { method: 'DELETE' }
+        );
+      } else {
+        res = await fetch('/api/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profile: item.payload }),
+        });
+      }
+
+      if (!res.ok) {
+        remaining.push(item);
+      } else {
+        syncedCount += 1;
+      }
+    } catch {
+      remaining.push(...queue.slice(i));
+      break;
+    }
+  }
+
+  await idbSet(KEYS.queue, remaining);
+  return { syncedCount, remainingQueue: remaining };
+}
+
+export function upsertLocalRubricList(
+  list: Rubric[],
+  rubric: Rubric
+): Rubric[] {
+  const idx = list.findIndex((r) => r.id === rubric.id);
+  if (idx >= 0) {
+    return list.map((r, i) => (i === idx ? rubric : r));
+  }
+  return [rubric, ...list];
+}
+
+export function upsertLocalResultList(
+  list: StudentExamResult[],
+  result: StudentExamResult
+): StudentExamResult[] {
+  const idx = list.findIndex((r) => r.id === result.id);
+  if (idx >= 0) {
+    return list.map((r, i) => (i === idx ? result : r));
+  }
+  return [result, ...list];
+}
