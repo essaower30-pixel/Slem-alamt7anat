@@ -97,6 +97,7 @@ export default function App() {
   const [printSubMode, setPrintSubMode] = useState<'handwriting' | 'book_a4'>(
     'book_a4'
   );
+  const [startBlankRubricKey, setStartBlankRubricKey] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -553,6 +554,7 @@ export default function App() {
         activeView={activeView}
         onNavigate={(view) => {
           if (view !== 'flow') setEditingResult(null);
+          setStartBlankRubricKey(0);
           setActiveView(view);
         }}
         resultsCount={results.length}
@@ -580,7 +582,9 @@ export default function App() {
                 onCancelEdit={() => setEditingResult(null)}
                 onSaveResult={handleSaveResult}
                 onGoToResults={() => setActiveView('results')}
-                onOpenRubricsPage={() => {
+                onDeleteRubric={handleDeleteRubric}
+                onOpenRubricsPage={(createNew) => {
+                  setStartBlankRubricKey(createNew ? Date.now() : 0);
                   setPrintSubMode('book_a4');
                   setActiveView('print');
                 }}
@@ -598,7 +602,9 @@ export default function App() {
                 activeRubricId={activeRubricId}
                 onSelectRubric={setActiveRubricId}
                 onDeleteRubric={handleDeleteRubric}
+                startBlankKey={startBlankRubricKey}
                 onGoToGrading={() => {
+                  setStartBlankRubricKey(0);
                   setActiveView('flow');
                 }}
                 onSaveBookRubric={async (rubric, options) => {
@@ -607,6 +613,7 @@ export default function App() {
                     subject: teacherSession.subject,
                   });
                   if (!options?.stayInBuilder) {
+                    setStartBlankRubricKey(0);
                     setActiveView('flow');
                   }
                 }}

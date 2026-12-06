@@ -25,9 +25,13 @@ import {
 } from 'firebase/auth';
 import {
   doc,
-  enableIndexedDbPersistence,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
 } from 'firebase/firestore';
 import firebaseAppletConfig from '../firebase-applet-config.json';
 
@@ -35,26 +39,52 @@ export const firebaseConfig = firebaseAppletConfig;
 
 const app = initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function createFirestoreInstance(): Firestore {
+  const dbId = firebaseConfig.firestoreDatabaseId;
+  const networkSettings =
+    typeof window !== 'undefined'
+      ? { experimentalForceLongPolling: true }
+      : {};
+
+  try {
+    return initializeFirestore(
+      app,
+      {
+        ...networkSettings,
+        ignoreUndefinedProperties: true,
+        localCache:
+          typeof window !== 'undefined'
+            ? persistentLocalCache({
+                tabManager: persistentMultipleTabManager(),
+              })
+            : memoryLocalCache(),
+      },
+      dbId
+    );
+  } catch {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          ...networkSettings,
+          ignoreUndefinedProperties: true,
+          localCache: memoryLocalCache(),
+        },
+        dbId
+      );
+    } catch {
+      return getFirestore(app, dbId);
+    }
+  }
+}
+
+export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 
 // Keep Auth session persisted locally across offline restarts
 if (typeof window !== 'undefined') {
   setPersistence(auth, browserLocalPersistence).catch(() => {
     // Fallback to default persistence if storage restricted
-  });
-
-  // Enable full offline Firestore caching & local write queue via IndexedDB
-  enableIndexedDbPersistence(db).catch((err: { code?: string }) => {
-    if (err?.code === 'failed-precondition') {
-      console.warn(
-        'Firestore offline persistence skipped: multiple tabs open simultaneously.'
-      );
-    } else if (err?.code === 'unimplemented') {
-      console.warn(
-        'Firestore offline persistence is not supported by this browser.'
-      );
-    }
   });
 }
 
@@ -111,17 +141,35 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
+  if (typeof window === 'undefined') return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return;
   }
+
+  const checkOnce = () => getDocFromServer(doc(db, 'test', 'connection'));
+
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await checkOnce();
   } catch (error) {
     if (
       error instanceof Error &&
       error.message.includes('the client is offline')
     ) {
-      console.error('Please check your Firebase configuration.');
+      // Retry once briefly in case mobile/VPN socket needed initial warmup
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return;
+      }
+      try {
+        await checkOnce();
+      } catch (retryError) {
+        if (
+          retryError instanceof Error &&
+          retryError.message.includes('the client is offline')
+        ) {
+          console.error('Please check your Firebase configuration.');
+        }
+      }
     }
   }
 }

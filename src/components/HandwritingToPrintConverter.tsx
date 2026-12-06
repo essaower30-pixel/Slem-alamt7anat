@@ -51,6 +51,7 @@ interface HandwritingToPrintConverterProps {
   onSelectRubric?: (id: string) => void;
   onDeleteRubric?: (id: string) => Promise<void>;
   onGoToGrading?: () => void;
+  startBlankKey?: number;
   onConvertItemsToRubric?: (title: string, items: PrintedItem[]) => void;
   onSaveBookRubric?: (
     rubric: Rubric,
@@ -70,6 +71,7 @@ export const HandwritingToPrintConverter: React.FC<
   onSelectRubric,
   onDeleteRubric,
   onGoToGrading,
+  startBlankKey = 0,
   onConvertItemsToRubric,
   onSaveBookRubric,
 }) => {
@@ -366,6 +368,7 @@ export const HandwritingToPrintConverter: React.FC<
 
       {subMode === 'book_a4' ? (
         <BookExamA4Builder
+          key={startBlankKey ? `blank-${startBlankKey}` : 'builder'}
           profile={profile}
           initialPages={sharedSourcePages}
           defaultSubject={profile?.defaultSubject}
@@ -375,6 +378,7 @@ export const HandwritingToPrintConverter: React.FC<
           onSelectRubric={onSelectRubric}
           onDeleteRubric={onDeleteRubric}
           onGoToGrading={onGoToGrading}
+          startBlank={Boolean(startBlankKey)}
           onSaveAsRubric={onSaveBookRubric}
         />
       ) : (

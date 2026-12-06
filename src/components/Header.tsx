@@ -33,14 +33,8 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200">
-      {/* Slim Top Connectivity & Teacher Session Strip */}
-      <div
-        className={`border-b px-3 sm:px-6 py-1.5 text-[11px] sm:text-xs ${
-          isOnline
-            ? 'bg-emerald-50/80 border-emerald-200/80 text-emerald-950'
-            : 'bg-amber-50 border-amber-200 text-amber-950'
-        }`}
-      >
+      {/* Slim Teacher Session Strip */}
+      <div className="border-b px-3 sm:px-6 py-1.5 text-[11px] sm:text-xs bg-emerald-50/80 border-emerald-200/80 text-emerald-950">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-semibold">
             {isOnline ? (
@@ -49,10 +43,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <span>متصل</span>
               </>
             ) : (
-              <>
-                <span aria-hidden="true">🟠</span>
-                <span>وضع الأوفلاين - البيانات محفوظة على الهاتف</span>
-              </>
+              <span className="text-slate-700">تطبيق سلم</span>
             )}
           </div>
 
