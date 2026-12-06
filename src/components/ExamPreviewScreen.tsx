@@ -31,6 +31,7 @@ import {
   generateA4ExamImageFile,
   generateA4ExamPdfFile,
   getWhatsAppTextShareUrl,
+  groupExamSectionsByBook,
   resolveSheetIsRtl,
   shareOrDownloadFile,
   type A4ExamSheetInput,
@@ -90,8 +91,11 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
     sheetDirection,
     sections: paragraphs.map((p) => ({
       id: p.id,
+      paragraphNumber: p.paragraph_id,
       title: p.title || `الفقرة ${p.paragraph_id}`,
+      bookName: p.bookName,
       bodyText: p.extracted_text,
+      direction: p.direction,
       questions: p.questions
         .filter((q) => q.question_text.trim() || q.marks > 0)
         .map((q, idx) => ({
@@ -99,10 +103,12 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
           title: q.question_text.trim() || `السؤال ${idx + 1}`,
           maxMarks: Number(q.marks || 0),
           modelAnswer: q.model_answer,
+          bookName: q.bookName || p.bookName,
         })),
     })),
   };
 
+  const bookGroups = groupExamSectionsByBook(sheetInput.sections);
   const sheetIsRtl = resolveSheetIsRtl(sheetInput);
   const formattedText = formatA4ExamAsText(sheetInput, profile);
 
@@ -559,85 +565,96 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
             </div>
           </header>
 
-          {/* Paragraphs & Questions */}
+          {/* Paragraphs & Questions Grouped by Book */}
           {paragraphs.length === 0 ? (
             <div className="py-16 text-center text-sm text-slate-500 border border-dashed border-slate-300 rounded-xl">
               لم تتم إضافة فقرات بعد. عد لإضافة نص أو فقرة مصورة مع أسئلتها.
             </div>
           ) : (
             <div className="space-y-6">
-              {paragraphs.map((para) => (
-                <section
-                  key={para.id}
-                  className="space-y-3 break-inside-avoid"
-                >
-                  {para.extracted_text.trim() && (
-                    <div
-                      dir={para.direction}
-                      className="rounded-xl border border-slate-300 bg-slate-50/70 p-4 space-y-1.5"
-                    >
-                      <div className="text-xs sm:text-sm font-bold text-emerald-800 border-b border-slate-200 pb-1.5">
-                        {para.title?.trim()
-                          ? `${para.paragraph_id}. ${para.title}`
-                          : sheetIsRtl
-                            ? `النص (${para.paragraph_id}):`
-                            : `Passage (${para.paragraph_id}):`}
-                      </div>
-                      <div className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap text-slate-900">
-                        {para.extracted_text}
-                      </div>
+              {bookGroups.map((group) => (
+                <div key={group.bookName || '__general__'} className="space-y-4">
+                  {group.bookName && (
+                    <div className="rounded-lg bg-emerald-50/90 border border-emerald-200 border-r-4 border-r-emerald-700 px-4 py-2.5">
+                      <h2 className="font-display text-base sm:text-lg font-bold text-emerald-950">
+                        {group.bookName}
+                      </h2>
                     </div>
                   )}
 
-                  {para.questions.length > 0 && (
-                    <div className="space-y-2 px-1">
-                      {para.questions.map((q) => {
-                        runningQuestionNum += 1;
-                        return (
-                          <div
-                            key={q.id}
-                            dir="auto"
-                            className="flex items-start justify-between gap-3 border-b border-slate-200 pb-2 text-sm leading-relaxed"
-                          >
-                            <div className="font-medium text-slate-900 flex-1">
-                              <span className="font-bold text-emerald-800 ml-1.5 mr-1.5 tabular-nums">
-                                {sheetIsRtl
-                                  ? `س${runningQuestionNum}:`
-                                  : `${runningQuestionNum}.`}
-                              </span>
-                              <span>
-                                {q.question_text.trim() ||
-                                  `السؤال ${runningQuestionNum}`}
-                              </span>{' '}
-                              <span
-                                dir="rtl"
-                                className="inline-block font-bold text-emerald-800 tabular-nums"
-                              >
-                                ({q.marks} علامة)
-                              </span>
-                            </div>
+                  {group.entries.map((entry) => (
+                    <section
+                      key={entry.id}
+                      className="space-y-3 break-inside-avoid"
+                    >
+                      {entry.bodyText.trim() && (
+                        <div
+                          dir={entry.direction || 'auto'}
+                          className="rounded-xl border border-slate-300 bg-slate-50/70 p-4 space-y-1.5"
+                        >
+                          <div className="text-xs sm:text-sm font-bold text-emerald-800 border-b border-slate-200 pb-1.5">
+                            <span>
+                              {entry.title?.trim()
+                                ? `${entry.paragraphIndex}. ${entry.title}`
+                                : sheetIsRtl
+                                  ? `النص (${entry.paragraphIndex}):`
+                                  : `Passage (${entry.paragraphIndex}):`}
+                            </span>
                           </div>
-                        );
-                      })}
+                          <div className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap text-slate-900">
+                            {entry.bodyText}
+                          </div>
+                        </div>
+                      )}
+
+                      {entry.questions.length > 0 && (
+                        <div className="space-y-2 px-1">
+                          {entry.questions.map((q) => {
+                            runningQuestionNum += 1;
+                            return (
+                              <div
+                                key={q.id}
+                                dir="auto"
+                                className="flex items-start justify-between gap-3 border-b border-slate-200 pb-2 text-sm leading-relaxed"
+                              >
+                                <div className="font-medium text-slate-900 flex-1">
+                                  <span className="font-bold text-emerald-800 ml-1.5 mr-1.5 tabular-nums">
+                                    {sheetIsRtl
+                                      ? `س${runningQuestionNum}:`
+                                      : `${runningQuestionNum}.`}
+                                  </span>
+                                  <span>
+                                    {q.title.trim() ||
+                                      `السؤال ${runningQuestionNum}`}
+                                  </span>{' '}
+                                  <span
+                                    dir="rtl"
+                                    className="inline-block font-bold text-emerald-800 tabular-nums"
+                                  >
+                                    ({q.maxMarks} علامة)
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  ))}
+
+                  {group.bookName && (
+                    <div className="pt-1 pb-1" aria-hidden="true">
+                      <hr className="border-t-2 border-emerald-700/50" />
                     </div>
                   )}
-                </section>
+                </div>
               ))}
             </div>
           )}
 
-          {paragraphs.length > 0 && (
-            <div className="pt-4 border-t border-dashed border-slate-300 text-center text-sm sm:text-base font-bold text-emerald-900">
-              انتهت الأسئلة بالتوفيق للجميع
-            </div>
-          )}
-
           {/* Paper Footer */}
-          <footer className="pt-4 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
-            <span>
-              انتهت الأسئلة بالتوفيق للجميع
-            </span>
-            <span>سلم - مصحح أوراق الامتحانات · عيسى عوير أبو محمد · 0982215383</span>
+          <footer className="pt-4 border-t border-dashed border-slate-300 text-center text-sm sm:text-base font-bold text-emerald-900">
+            <span>انتهت الأسئلة بالتوفيق للجميع</span>
           </footer>
         </article>
       </div>

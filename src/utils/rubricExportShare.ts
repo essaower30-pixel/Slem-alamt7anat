@@ -10,6 +10,42 @@ function sanitizeFileName(name: string): string {
   return cleaned || 'سلم_التصحيح';
 }
 
+export interface GroupedRubricBook {
+  bookName: string;
+  questions: Array<{ question: Rubric['questions'][number]; displayOrder: number }>;
+}
+
+export function groupRubricQuestionsByBook(
+  questions: Rubric['questions']
+): GroupedRubricBook[] {
+  const groups: Array<{ bookName: string; items: Rubric['questions'] }> = [];
+  const indexByBook = new Map<string, number>();
+
+  questions.forEach((q) => {
+    const bk = (q.bookName || '').trim();
+    if (indexByBook.has(bk)) {
+      groups[indexByBook.get(bk)!].items.push(q);
+    } else {
+      indexByBook.set(bk, groups.length);
+      groups.push({ bookName: bk, items: [q] });
+    }
+  });
+
+  // Put named books before unassigned questions when mixed
+  const named = groups.filter((g) => g.bookName !== '');
+  const unnamed = groups.filter((g) => g.bookName === '');
+  const ordered = [...named, ...unnamed];
+
+  let running = 0;
+  return ordered.map((g) => ({
+    bookName: g.bookName,
+    questions: g.items.map((question) => {
+      running += 1;
+      return { question, displayOrder: running };
+    }),
+  }));
+}
+
 export function formatRubricAsWhatsAppText(
   rubric: Rubric,
   profile?: TeacherProfile
@@ -33,21 +69,30 @@ export function formatRubricAsWhatsAppText(
 
   lines.push('', '━━━━━━━━━━━━━━━', '*توزيع الأسئلة والعلامات:*');
 
-  rubric.questions.forEach((q, idx) => {
-    lines.push('');
-    lines.push(`*س${idx + 1}: ${q.title}* — *(${q.maxMarks} درجة)*`);
-    if (q.modelAnswer?.trim()) {
-      lines.push(`  الإجابة: ${q.modelAnswer.trim()}`);
+  const bookGroups = groupRubricQuestionsByBook(rubric.questions);
+  bookGroups.forEach((group) => {
+    if (group.bookName) {
+      lines.push('', `*📚 ${group.bookName}*`);
     }
-    if (q.gradingNotes?.trim()) {
-      lines.push(`  الضوابط: ${q.gradingNotes.trim()}`);
+    group.questions.forEach(({ question: q, displayOrder }) => {
+      lines.push('');
+      lines.push(`*س${displayOrder}: ${q.title}* — *(${q.maxMarks} درجة)*`);
+      if (q.modelAnswer?.trim()) {
+        lines.push(`  الإجابة: ${q.modelAnswer.trim()}`);
+      }
+      if (q.gradingNotes?.trim()) {
+        lines.push(`  الضوابط: ${q.gradingNotes.trim()}`);
+      }
+    });
+    if (group.bookName) {
+      lines.push('', '───────────────');
     }
   });
 
   lines.push(
     '',
     '━━━━━━━━━━━━━━━',
-    `سلم - مصحح أوراق الامتحانات · عيسى عوير أبو محمد · 0982215383`
+    'انتهت الأسئلة بالتوفيق للجميع'
   );
 
   return lines.join('\n');
@@ -114,14 +159,25 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-interface MeasuredCard {
-  order: number;
-  maxMarks: number;
-  titleLines: string[];
-  answerLines: string[];
-  notesLines: string[];
-  cardHeight: number;
-}
+type RubricCanvasBlock =
+  | {
+      kind: 'book_header';
+      bookName: string;
+      blockHeight: number;
+    }
+  | {
+      kind: 'question';
+      order: number;
+      maxMarks: number;
+      titleLines: string[];
+      answerLines: string[];
+      notesLines: string[];
+      blockHeight: number;
+    }
+  | {
+      kind: 'book_divider';
+      blockHeight: number;
+    };
 
 function buildRubricSheetCanvases(
   rubric: Rubric,
@@ -145,46 +201,67 @@ function buildRubricSheetCanvases(
     rubric.totalMarks;
 
   const textWidth = INNER_W - 210; // Reserve space on left for mark badge
-  const cards: MeasuredCard[] = rubric.questions.map((q, idx) => {
-    mCtx.font = '700 26px "IBM Plex Sans Arabic", "Cairo", sans-serif';
-    const titleLines = wrapRtlText(mCtx, `س${idx + 1}: ${q.title}`, textWidth);
+  const bookGroups = groupRubricQuestionsByBook(rubric.questions);
+  const blocks: RubricCanvasBlock[] = [];
 
-    mCtx.font = '400 22px "IBM Plex Sans Arabic", sans-serif';
-    const answerLines = q.modelAnswer?.trim()
-      ? wrapRtlText(mCtx, `الإجابة النموذجية: ${q.modelAnswer.trim()}`, INNER_W - 48)
-      : [];
-    const notesLines = q.gradingNotes?.trim()
-      ? wrapRtlText(mCtx, `الضوابط: ${q.gradingNotes.trim()}`, INNER_W - 48)
-      : [];
+  for (const group of bookGroups) {
+    if (group.bookName) {
+      blocks.push({
+        kind: 'book_header',
+        bookName: group.bookName,
+        blockHeight: 58,
+      });
+    }
 
-    const titleH = Math.max(1, titleLines.length) * 36;
-    const answerH = answerLines.length > 0 ? answerLines.length * 31 + 12 : 0;
-    const notesH = notesLines.length > 0 ? notesLines.length * 30 + 8 : 0;
-    const cardHeight = Math.max(92, 24 + titleH + answerH + notesH + 22);
+    for (const { question: q, displayOrder } of group.questions) {
+      mCtx.font = '700 26px "IBM Plex Sans Arabic", "Cairo", sans-serif';
+      const titleLines = wrapRtlText(mCtx, `س${displayOrder}: ${q.title}`, textWidth);
 
-    return {
-      order: idx + 1,
-      maxMarks: Number(q.maxMarks || 0),
-      titleLines,
-      answerLines,
-      notesLines,
-      cardHeight,
-    };
-  });
+      mCtx.font = '400 22px "IBM Plex Sans Arabic", sans-serif';
+      const answerLines = q.modelAnswer?.trim()
+        ? wrapRtlText(mCtx, `الإجابة النموذجية: ${q.modelAnswer.trim()}`, INNER_W - 48)
+        : [];
+      const notesLines = q.gradingNotes?.trim()
+        ? wrapRtlText(mCtx, `الضوابط: ${q.gradingNotes.trim()}`, INNER_W - 48)
+        : [];
 
-  // Group cards into A4-sized pages cleanly
-  const pages: MeasuredCard[][] = [];
-  let currentGroup: MeasuredCard[] = [];
+      const titleH = Math.max(1, titleLines.length) * 36;
+      const answerH = answerLines.length > 0 ? answerLines.length * 31 + 12 : 0;
+      const notesH = notesLines.length > 0 ? notesLines.length * 30 + 8 : 0;
+      const blockHeight = Math.max(92, 24 + titleH + answerH + notesH + 22);
+
+      blocks.push({
+        kind: 'question',
+        order: displayOrder,
+        maxMarks: Number(q.maxMarks || 0),
+        titleLines,
+        answerLines,
+        notesLines,
+        blockHeight,
+      });
+    }
+
+    if (group.bookName) {
+      blocks.push({
+        kind: 'book_divider',
+        blockHeight: 20,
+      });
+    }
+  }
+
+  // Group blocks into A4-sized pages cleanly
+  const pages: RubricCanvasBlock[][] = [];
+  let currentGroup: RubricCanvasBlock[] = [];
   let usedY = HEADER_H + 34;
 
-  for (const card of cards) {
-    const needed = card.cardHeight + 18;
+  for (const block of blocks) {
+    const needed = block.blockHeight + 16;
     if (currentGroup.length > 0 && usedY + needed + FOOTER_H > MAX_PAGE_H) {
       pages.push(currentGroup);
-      currentGroup = [card];
+      currentGroup = [block];
       usedY = HEADER_H + 34 + needed;
     } else {
-      currentGroup.push(card);
+      currentGroup.push(block);
       usedY += needed;
     }
   }
@@ -196,7 +273,7 @@ function buildRubricSheetCanvases(
     const contentEndY =
       HEADER_H +
       34 +
-      group.reduce((acc, c) => acc + c.cardHeight + 18, 0);
+      group.reduce((acc, c) => acc + c.blockHeight + 16, 0);
     const canvasH = Math.max(
       760,
       Math.min(MAX_PAGE_H, contentEndY + FOOTER_H + 24)
@@ -221,7 +298,7 @@ function buildRubricSheetCanvases(
     ctx.fillStyle = '#d1fae5';
     ctx.font = '600 22px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText(
-      `سلم - مصحح أوراق الامتحانات · عيسى عوير أبو محمد · 0982215383`,
+      `سلم التصحيح المعتمد`,
       PAGE_W - PADDING,
       54
     );
@@ -254,60 +331,85 @@ function buildRubricSheetCanvases(
     ctx.font = '700 40px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText(`${totalMarks}`, PADDING + 87.5, 134);
 
-    // Render each question box
+    // Render each block
     let cursorY = HEADER_H + 34;
-    for (const card of group) {
-      drawRoundedRect(ctx, PADDING, cursorY, INNER_W, card.cardHeight, 14);
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#cbd5e1';
-      ctx.stroke();
+    for (const block of group) {
+      if (block.kind === 'book_header') {
+        drawRoundedRect(ctx, PADDING, cursorY, INNER_W, block.blockHeight, 10);
+        ctx.fillStyle = '#ecfdf5';
+        ctx.fill();
+        ctx.strokeStyle = '#6ee7b7';
+        ctx.lineWidth = 2;
+        ctx.stroke();
 
-      // Mark badge on the left side of the box
-      drawRoundedRect(ctx, PADDING + 22, cursorY + 18, 135, 48, 10);
-      ctx.fillStyle = '#ecfdf5';
-      ctx.fill();
-      ctx.strokeStyle = '#a7f3d0';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
+        // Right accent strip
+        ctx.fillStyle = '#047857';
+        ctx.fillRect(PAGE_W - PADDING - 8, cursorY + 4, 8, block.blockHeight - 8);
 
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#065f46';
-      ctx.font = '700 23px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText(`${card.maxMarks} درجة`, PADDING + 89.5, cursorY + 50);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#064e3b';
+        ctx.font = '700 27px "Cairo", "IBM Plex Sans Arabic", sans-serif';
+        ctx.fillText(block.bookName, PAGE_W - PADDING - 24, cursorY + 38);
+      } else if (block.kind === 'book_divider') {
+        ctx.strokeStyle = '#047857';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(PADDING, cursorY + 8);
+        ctx.lineTo(PAGE_W - PADDING, cursorY + 8);
+        ctx.stroke();
+      } else {
+        drawRoundedRect(ctx, PADDING, cursorY, INNER_W, block.blockHeight, 14);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.stroke();
 
-      // Question title lines (right-aligned)
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#0f172a';
-      ctx.font = '700 26px "IBM Plex Sans Arabic", "Cairo", sans-serif';
-      let lineY = cursorY + 46;
-      for (const tl of card.titleLines) {
-        ctx.fillText(tl, PAGE_W - PADDING - 24, lineY);
-        lineY += 36;
-      }
+        // Mark badge on the left side of the box
+        drawRoundedRect(ctx, PADDING + 22, cursorY + 18, 135, 48, 10);
+        ctx.fillStyle = '#ecfdf5';
+        ctx.fill();
+        ctx.strokeStyle = '#a7f3d0';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
 
-      if (card.answerLines.length > 0) {
-        lineY += 6;
-        ctx.fillStyle = '#334155';
-        ctx.font = '400 22px "IBM Plex Sans Arabic", sans-serif';
-        for (const al of card.answerLines) {
-          ctx.fillText(al, PAGE_W - PADDING - 24, lineY);
-          lineY += 31;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#065f46';
+        ctx.font = '700 23px "IBM Plex Sans Arabic", sans-serif';
+        ctx.fillText(`${block.maxMarks} درجة`, PADDING + 89.5, cursorY + 50);
+
+        // Question title lines (right-aligned)
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '700 26px "IBM Plex Sans Arabic", "Cairo", sans-serif';
+        let lineY = cursorY + 46;
+        for (const tl of block.titleLines) {
+          ctx.fillText(tl, PAGE_W - PADDING - 24, lineY);
+          lineY += 36;
+        }
+
+        if (block.answerLines.length > 0) {
+          lineY += 6;
+          ctx.fillStyle = '#334155';
+          ctx.font = '400 22px "IBM Plex Sans Arabic", sans-serif';
+          for (const al of block.answerLines) {
+            ctx.fillText(al, PAGE_W - PADDING - 24, lineY);
+            lineY += 31;
+          }
+        }
+
+        if (block.notesLines.length > 0) {
+          lineY += 4;
+          ctx.fillStyle = '#475569';
+          ctx.font = '400 21px "IBM Plex Sans Arabic", sans-serif';
+          for (const nl of block.notesLines) {
+            ctx.fillText(nl, PAGE_W - PADDING - 24, lineY);
+            lineY += 30;
+          }
         }
       }
 
-      if (card.notesLines.length > 0) {
-        lineY += 4;
-        ctx.fillStyle = '#475569';
-        ctx.font = '400 21px "IBM Plex Sans Arabic", sans-serif';
-        for (const nl of card.notesLines) {
-          ctx.fillText(nl, PAGE_W - PADDING - 24, lineY);
-          lineY += 30;
-        }
-      }
-
-      cursorY += card.cardHeight + 18;
+      cursorY += block.blockHeight + 16;
     }
 
     // Footer bar
@@ -333,8 +435,8 @@ function buildRubricSheetCanvases(
     ctx.font = '600 20px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText(
       pages.length > 1
-        ? `سلم - مصحح أوراق الامتحانات · صفحة ${pageIdx + 1} من ${pages.length}`
-        : 'عيسى عوير أبو محمد · 0982215383',
+        ? `انتهت الأسئلة بالتوفيق للجميع · صفحة ${pageIdx + 1} من ${pages.length}`
+        : 'انتهت الأسئلة بالتوفيق للجميع',
       PADDING,
       footerY + 40
     );
@@ -544,7 +646,7 @@ function buildPrintedSheetCanvases(
     ctx.textAlign = 'right';
     ctx.fillStyle = '#d1fae5';
     ctx.font = '600 22px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText('سلم - مصحح أوراق الامتحانات · عيسى عوير أبو محمد · 0982215383', PAGE_W - PADDING, 54);
+    ctx.fillText('سلم - مصحح أوراق الامتحانات · تحويل الخط اليدوي إلى خط طباعة', PAGE_W - PADDING, 54);
 
     ctx.fillStyle = '#ffffff';
     ctx.font = '700 36px "Cairo", "IBM Plex Sans Arabic", sans-serif';
@@ -600,7 +702,7 @@ function buildPrintedSheetCanvases(
     ctx.fillStyle = '#047857';
     ctx.font = '600 20px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText(
-      pages.length > 1 ? `صفحة ${pageIdx + 1} من ${pages.length}` : 'عيسى عوير أبو محمد · 0982215383',
+      pages.length > 1 ? `صفحة ${pageIdx + 1} من ${pages.length}` : 'انتهت الأسئلة بالتوفيق للجميع',
       PADDING,
       footerY + 26
     );
@@ -674,12 +776,16 @@ export interface A4ExamQuestionItem {
   title: string;
   maxMarks: number;
   modelAnswer?: string;
+  bookName?: string;
 }
 
 export interface A4ExamParagraphSection {
   id: string;
+  paragraphNumber?: number;
   title: string;
+  bookName?: string;
   bodyText: string;
+  direction?: 'auto' | 'rtl' | 'ltr';
   questions: A4ExamQuestionItem[];
 }
 
@@ -692,6 +798,110 @@ export interface A4ExamSheetInput {
   duration?: string;
   sheetDirection?: 'auto' | 'rtl' | 'ltr';
   sections: A4ExamParagraphSection[];
+}
+
+export interface GroupedExamBookSection {
+  bookName: string;
+  entries: Array<{
+    id: string;
+    paragraphIndex: number;
+    title: string;
+    bodyText: string;
+    direction?: 'auto' | 'rtl' | 'ltr';
+    questions: A4ExamQuestionItem[];
+  }>;
+}
+
+export function groupExamSectionsByBook(
+  sections: A4ExamParagraphSection[]
+): GroupedExamBookSection[] {
+  const groups: GroupedExamBookSection[] = [];
+  const groupIndexByBook = new Map<string, number>();
+
+  const ensureGroup = (bookName: string): GroupedExamBookSection => {
+    if (groupIndexByBook.has(bookName)) {
+      return groups[groupIndexByBook.get(bookName)!];
+    }
+    const created: GroupedExamBookSection = { bookName, entries: [] };
+    groupIndexByBook.set(bookName, groups.length);
+    groups.push(created);
+    return created;
+  };
+
+  sections.forEach((sec, secIdx) => {
+    const paraNum = sec.paragraphNumber ?? secIdx + 1;
+    const firstQBook =
+      sec.questions.find((q) => (q.bookName || '').trim())?.bookName?.trim() || '';
+    const secBook = (sec.bookName || '').trim() || firstQBook;
+    const hasBody = Boolean((sec.bodyText || '').trim());
+
+    if (sec.questions.length === 0) {
+      if (hasBody) {
+        ensureGroup(secBook).entries.push({
+          id: `${sec.id}-${secBook || 'gen'}`,
+          paragraphIndex: paraNum,
+          title: sec.title,
+          bodyText: sec.bodyText,
+          direction: sec.direction,
+          questions: [],
+        });
+      }
+      return;
+    }
+
+    // Group questions in this paragraph by their effective book
+    const qsByBook = new Map<string, A4ExamQuestionItem[]>();
+    const bookOrderInSec: string[] = [];
+    for (const q of sec.questions) {
+      const effBook = (q.bookName || sec.bookName || '').trim();
+      if (!qsByBook.has(effBook)) {
+        qsByBook.set(effBook, []);
+        bookOrderInSec.push(effBook);
+      }
+      qsByBook.get(effBook)!.push(q);
+    }
+
+    let bodyAssigned = false;
+    // If the section has body text and secBook matches one of the buckets, attach body to that bucket first
+    if (hasBody && qsByBook.has(secBook)) {
+      ensureGroup(secBook).entries.push({
+        id: `${sec.id}-${secBook || 'gen'}`,
+        paragraphIndex: paraNum,
+        title: sec.title,
+        bodyText: sec.bodyText,
+        direction: sec.direction,
+        questions: qsByBook.get(secBook) || [],
+      });
+      bodyAssigned = true;
+    } else if (hasBody) {
+      ensureGroup(secBook).entries.push({
+        id: `${sec.id}-passage`,
+        paragraphIndex: paraNum,
+        title: sec.title,
+        bodyText: sec.bodyText,
+        direction: sec.direction,
+        questions: [],
+      });
+      bodyAssigned = true;
+    }
+
+    for (const bk of bookOrderInSec) {
+      if (bodyAssigned && bk === secBook) continue;
+      ensureGroup(bk).entries.push({
+        id: `${sec.id}-${bk || 'gen'}`,
+        paragraphIndex: paraNum,
+        title: sec.title,
+        bodyText: '',
+        direction: sec.direction,
+        questions: qsByBook.get(bk) || [],
+      });
+    }
+  });
+
+  // Named books first, general/unassigned questions last if mixed
+  const named = groups.filter((g) => g.bookName !== '');
+  const unnamed = groups.filter((g) => g.bookName === '');
+  return [...named, ...unnamed];
 }
 
 export function resolveSheetIsRtl(exam: A4ExamSheetInput): boolean {
@@ -727,28 +937,33 @@ export function formatA4ExamAsText(
   }
 
   let qCounter = 0;
-  exam.sections.forEach((sec, secIdx) => {
-    lines.push('', `━━━━━━━━━━━━━━━`);
-    if (sec.bodyText.trim()) {
-      lines.push(`*الفقرة (${secIdx + 1})${sec.title ? `: ${sec.title}` : ''}*`);
-      lines.push(sec.bodyText.trim());
-    } else if (sec.title?.trim()) {
-      lines.push(`*${sec.title.trim()}*`);
+  const bookGroups = groupExamSectionsByBook(exam.sections);
+  bookGroups.forEach((group) => {
+    if (group.bookName) {
+      lines.push('', `*📚 ${group.bookName}*`);
     }
-    if (sec.questions.length > 0) {
-      lines.push('', '*الأسئلة:*');
-      sec.questions.forEach((q) => {
-        qCounter += 1;
-        lines.push(`${qCounter}. ${q.title}  *(${q.maxMarks} علامة)*`);
-      });
+    group.entries.forEach((entry) => {
+      if (entry.bodyText.trim()) {
+        lines.push('');
+        lines.push(
+          `*الفقرة (${entry.paragraphIndex})${entry.title ? `: ${entry.title}` : ''}*`
+        );
+        lines.push(entry.bodyText.trim());
+      }
+      if (entry.questions.length > 0) {
+        if (entry.bodyText.trim()) lines.push('', '*الأسئلة:*');
+        entry.questions.forEach((q) => {
+          qCounter += 1;
+          lines.push(`${qCounter}. ${q.title}  *(${q.maxMarks} علامة)*`);
+        });
+      }
+    });
+    if (group.bookName) {
+      lines.push('───────────────────────');
     }
   });
 
-  if (exam.sections.length > 0) {
-    lines.push('', '*انتهت الأسئلة بالتوفيق للجميع*');
-  }
-
-  lines.push('', '━━━━━━━━━━━━━━━', 'سلم - مصحح أوراق الامتحانات · عيسى عوير أبو محمد · 0982215383');
+  lines.push('', '━━━━━━━━━━━━━━━', '*انتهت الأسئلة بالتوفيق للجميع*');
   return lines.join('\n');
 }
 
@@ -781,6 +996,12 @@ function buildA4ExamCanvases(
 
   type BlockItem =
     | {
+        kind: 'book_header';
+        bookName: string;
+        rtl: boolean;
+        height: number;
+      }
+    | {
         kind: 'passage';
         index: number;
         title: string;
@@ -797,74 +1018,101 @@ function buildA4ExamCanvases(
         height: number;
       }
     | {
+        kind: 'book_divider';
+        height: number;
+      }
+    | {
         kind: 'closing';
         height: number;
       };
 
   const blocks: BlockItem[] = [];
   let globalOrder = 0;
+  const bookGroups = groupExamSectionsByBook(exam.sections);
 
-  exam.sections.forEach((sec, secIdx) => {
-    const titleRtl = sec.title
-      ? isPrimarilyArabic(sec.title)
-      : sheetIsRtl;
-    const rawBodyLines = (sec.bodyText || '').split(/\r?\n/);
-    const wrappedBody: Array<{ text: string; rtl: boolean }> = [];
-    mCtx.font = '400 22px "IBM Plex Sans Arabic", "Cairo", sans-serif';
-
-    for (const raw of rawBodyLines) {
-      const trimmed = raw.trim();
-      if (!trimmed) {
-        wrappedBody.push({ text: '', rtl: sheetIsRtl });
-        continue;
-      }
-      const rtl = isPrimarilyArabic(trimmed);
-      mCtx.direction = rtl ? 'rtl' : 'ltr';
-      const parts = wrapRtlText(mCtx, trimmed, INNER_W - 52);
-      for (const p of parts) {
-        wrappedBody.push({ text: p, rtl });
-      }
-    }
-
-    if ((sec.bodyText || '').trim()) {
-      const bodyHeight = wrappedBody.reduce(
-        (s, l) => s + (l.text === '' ? 14 : 31),
-        0
-      );
-      const passageHeight = 70 + bodyHeight + 24;
-
+  for (const group of bookGroups) {
+    if (group.bookName) {
       blocks.push({
-        kind: 'passage',
-        index: secIdx + 1,
-        title: sec.title || (titleRtl ? `النص (${secIdx + 1})` : `Passage ${secIdx + 1}`),
-        titleRtl,
-        bodyLines: wrappedBody,
-        height: passageHeight,
+        kind: 'book_header',
+        bookName: group.bookName,
+        rtl: isPrimarilyArabic(group.bookName),
+        height: 54,
       });
     }
 
-    mCtx.font = '600 24px "IBM Plex Sans Arabic", "Cairo", sans-serif';
-    for (const q of sec.questions) {
-      globalOrder += 1;
-      const rtl = q.title.trim() ? isPrimarilyArabic(q.title) : sheetIsRtl;
-      const prefix = rtl ? `س${globalOrder}: ` : `${globalOrder}. `;
-      mCtx.direction = rtl ? 'rtl' : 'ltr';
-      const lines = wrapRtlText(
-        mCtx,
-        `${prefix}${q.title}`,
-        INNER_W - 195
-      );
-      const qHeight = Math.max(66, 26 + lines.length * 33 + 18);
+    for (const sec of group.entries) {
+      const titleRtl = sec.title
+        ? isPrimarilyArabic(sec.title)
+        : sheetIsRtl;
+      const rawBodyLines = (sec.bodyText || '').split(/\r?\n/);
+      const wrappedBody: Array<{ text: string; rtl: boolean }> = [];
+      mCtx.font = '400 22px "IBM Plex Sans Arabic", "Cairo", sans-serif';
+
+      for (const raw of rawBodyLines) {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+          wrappedBody.push({ text: '', rtl: sheetIsRtl });
+          continue;
+        }
+        const rtl = isPrimarilyArabic(trimmed);
+        mCtx.direction = rtl ? 'rtl' : 'ltr';
+        const parts = wrapRtlText(mCtx, trimmed, INNER_W - 52);
+        for (const p of parts) {
+          wrappedBody.push({ text: p, rtl });
+        }
+      }
+
+      if ((sec.bodyText || '').trim()) {
+        const bodyHeight = wrappedBody.reduce(
+          (s, l) => s + (l.text === '' ? 14 : 31),
+          0
+        );
+        const passageHeight = 70 + bodyHeight + 24;
+
+        blocks.push({
+          kind: 'passage',
+          index: sec.paragraphIndex,
+          title:
+            sec.title ||
+            (titleRtl
+              ? `النص (${sec.paragraphIndex})`
+              : `Passage ${sec.paragraphIndex}`),
+          titleRtl,
+          bodyLines: wrappedBody,
+          height: passageHeight,
+        });
+      }
+
+      mCtx.font = '600 24px "IBM Plex Sans Arabic", "Cairo", sans-serif';
+      for (const q of sec.questions) {
+        globalOrder += 1;
+        const rtl = q.title.trim() ? isPrimarilyArabic(q.title) : sheetIsRtl;
+        const prefix = rtl ? `س${globalOrder}: ` : `${globalOrder}. `;
+        mCtx.direction = rtl ? 'rtl' : 'ltr';
+        const lines = wrapRtlText(
+          mCtx,
+          `${prefix}${q.title}`,
+          INNER_W - 195
+        );
+        const qHeight = Math.max(66, 26 + lines.length * 33 + 18);
+        blocks.push({
+          kind: 'question',
+          globalOrder,
+          textLines: lines,
+          rtl,
+          maxMarks: Number(q.maxMarks || 0),
+          height: qHeight,
+        });
+      }
+    }
+
+    if (group.bookName) {
       blocks.push({
-        kind: 'question',
-        globalOrder,
-        textLines: lines,
-        rtl,
-        maxMarks: Number(q.maxMarks || 0),
-        height: qHeight,
+        kind: 'book_divider',
+        height: 18,
       });
     }
-  });
+  }
 
   if (blocks.length > 0) {
     blocks.push({
@@ -999,7 +1247,38 @@ function buildA4ExamCanvases(
     }
 
     for (const block of pageBlocks) {
-      if (block.kind === 'passage') {
+      if (block.kind === 'book_header') {
+        drawRoundedRect(ctx, PADDING, y, INNER_W, block.height, 10);
+        ctx.fillStyle = '#ecfdf5';
+        ctx.fill();
+        ctx.strokeStyle = '#6ee7b7';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#047857';
+        if (block.rtl) {
+          ctx.fillRect(PAGE_W - PADDING - 8, y + 4, 8, block.height - 8);
+        } else {
+          ctx.fillRect(PADDING, y + 4, 8, block.height - 8);
+        }
+
+        ctx.direction = block.rtl ? 'rtl' : 'ltr';
+        ctx.textAlign = block.rtl ? 'right' : 'left';
+        ctx.fillStyle = '#064e3b';
+        ctx.font = '700 26px "Cairo", "IBM Plex Sans Arabic", sans-serif';
+        ctx.fillText(
+          block.bookName,
+          block.rtl ? PAGE_W - PADDING - 22 : PADDING + 22,
+          y + 36
+        );
+      } else if (block.kind === 'book_divider') {
+        ctx.strokeStyle = '#047857';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(PADDING, y + 7);
+        ctx.lineTo(PAGE_W - PADDING, y + 7);
+        ctx.stroke();
+      } else if (block.kind === 'passage') {
         drawRoundedRect(ctx, PADDING, y, INNER_W, block.height, 12);
         ctx.fillStyle = '#f8fafc';
         ctx.fill();
@@ -1103,7 +1382,7 @@ function buildA4ExamCanvases(
     ctx.fillStyle = '#64748b';
     ctx.font = '500 18px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText(
-      `ورقة امتحان A4 · سلم - مصحح أوراق الامتحانات · عيسى عوير أبو محمد · 0982215383`,
+      'ورقة امتحان رسمية · مقاس A4',
       PAGE_W - PADDING,
       fY
     );

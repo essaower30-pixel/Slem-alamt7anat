@@ -7,7 +7,7 @@ import type {
   StudentExamResult,
   TeacherProfile,
 } from './types';
-import { SYRIAN_RUBRIC_PRESETS, SYRIAN_GRADE_LEVELS } from './data/syrianPresets';
+import { SYRIAN_GRADE_LEVELS } from './data/syrianPresets';
 import { auth } from './firebase';
 import { AuthScreen } from './components/AuthScreen';
 import { Header, type AppView } from './components/Header';
@@ -26,6 +26,7 @@ import { exportResultsToExcel } from './utils/excelExport';
 import { prewarmOfflineOcr } from './utils/localOcr';
 import {
   deleteResultFromFirestore,
+  deleteRubricFromFirestore,
   fetchResultsFromFirestore,
   fetchRubricsFromFirestore,
   fetchTeacherProfileFromFirestore,
@@ -62,15 +63,19 @@ function mergeById<T extends { id: string }>(primary: T[], secondary: T[]): T[] 
   return Array.from(map.values());
 }
 
+function filterTeacherRubrics(list: Rubric[], subject: string): Rubric[] {
+  return list.filter(
+    (r) => !r.id.startsWith('preset-') && r.subject === subject
+  );
+}
+
 export default function App() {
   const [teacherSession, setTeacherSession] = useState<TeacherSession | null>(
     () => getSavedTeacherSession()
   );
   const [activeView, setActiveView] = useState<AppView>('flow');
-  const [rubrics, setRubrics] = useState<Rubric[]>(SYRIAN_RUBRIC_PRESETS);
-  const [activeRubricId, setActiveRubricId] = useState<string>(
-    SYRIAN_RUBRIC_PRESETS[0].id
-  );
+  const [rubrics, setRubrics] = useState<Rubric[]>([]);
+  const [activeRubricId, setActiveRubricId] = useState<string>('');
   const [results, setResults] = useState<StudentExamResult[]>([]);
   const [profile, setProfile] = useState<TeacherProfile>(() => {
     const saved = getSavedTeacherSession();
@@ -92,7 +97,6 @@ export default function App() {
   const [printSubMode, setPrintSubMode] = useState<'handwriting' | 'book_a4'>(
     'book_a4'
   );
-  const [flowInitialStep, setFlowInitialStep] = useState<1 | 2 | 3 | 4>(1);
   const [isLoading, setIsLoading] = useState(true);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -143,16 +147,18 @@ export default function App() {
             ? ((await resultsRes.json()).results as StudentExamResult[]) || []
             : [];
 
-        if (
-          (fsRubrics.length > 0 || apiRubrics.length > 0) &&
-          remainingQueue.every((m) => m.type !== 'save_rubric')
-        ) {
-          const mergedRubrics = mergeById(
-            fsRubrics,
-            mergeById(apiRubrics, SYRIAN_RUBRIC_PRESETS)
+        if (remainingQueue.every((m) => m.type !== 'save_rubric')) {
+          const mergedRubrics = filterTeacherRubrics(
+            mergeById(fsRubrics, apiRubrics),
+            session.subject
           );
           setRubrics(mergedRubrics);
           await persistLocalRubrics(mergedRubrics);
+          setActiveRubricId((prev) =>
+            mergedRubrics.some((r) => r.id === prev)
+              ? prev
+              : mergedRubrics[0]?.id || ''
+          );
         }
 
         if (
@@ -217,11 +223,15 @@ export default function App() {
       });
 
       if (!cancelled) {
-        const subjectMatch =
-          snapshot.rubrics.find((r) => r.subject === teacherSession.subject) ||
-          snapshot.rubrics[0];
-        setRubrics(snapshot.rubrics);
-        setActiveRubricId(subjectMatch?.id || SYRIAN_RUBRIC_PRESETS[0].id);
+        const filteredRubrics = filterTeacherRubrics(
+          snapshot.rubrics,
+          teacherSession.subject
+        );
+        setRubrics(filteredRubrics);
+        setActiveRubricId(filteredRubrics[0]?.id || '');
+        if (filteredRubrics.length !== snapshot.rubrics.length) {
+          void persistLocalRubrics(filteredRubrics);
+        }
         setResults(snapshot.results);
         setProfile({
           ...snapshot.profile,
@@ -325,8 +335,12 @@ export default function App() {
       if (!res.ok) throw new Error('offline-fallback');
       const data = await res.json();
       if (Array.isArray(data.rubrics)) {
-        setRubrics(data.rubrics);
-        await persistLocalRubrics(data.rubrics);
+        const filtered = filterTeacherRubrics(
+          data.rubrics,
+          teacherSession.subject
+        );
+        setRubrics(filtered);
+        await persistLocalRubrics(filtered);
       }
       if (data.rubric?.id) {
         setActiveRubricId(data.rubric.id);
@@ -335,6 +349,52 @@ export default function App() {
       const q = await enqueueOfflineMutation({
         type: 'save_rubric',
         payload: enforcedRubric,
+      });
+      setPendingSyncCount(q.length);
+    }
+  };
+
+  const handleDeleteRubric = async (id: string) => {
+    if (!teacherSession) return;
+    const nextLocal = rubrics.filter((r) => r.id !== id);
+    setRubrics(nextLocal);
+    if (activeRubricId === id) {
+      setActiveRubricId(nextLocal[0]?.id || '');
+    }
+    await persistLocalRubrics(nextLocal);
+
+    void deleteRubricFromFirestore(teacherSession.uid, id);
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const q = await enqueueOfflineMutation({
+        type: 'delete_rubric',
+        payload: { id },
+      });
+      setPendingSyncCount(q.length);
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/rubrics/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error('offline-fallback');
+      const data = await res.json();
+      if (Array.isArray(data.rubrics)) {
+        const filtered = filterTeacherRubrics(
+          data.rubrics,
+          teacherSession.subject
+        );
+        setRubrics(filtered);
+        await persistLocalRubrics(filtered);
+        setActiveRubricId((prev) =>
+          filtered.some((r) => r.id === prev) ? prev : filtered[0]?.id || ''
+        );
+      }
+    } catch {
+      const q = await enqueueOfflineMutation({
+        type: 'delete_rubric',
+        payload: { id },
       });
       setPendingSyncCount(q.length);
     }
@@ -496,7 +556,6 @@ export default function App() {
           setActiveView(view);
         }}
         resultsCount={results.length}
-        onQuickExport={handleQuickExport}
         teacherName={teacherSession.fullName}
         lockedSubject={teacherSession.subject}
         onLogout={handleLogout}
@@ -512,26 +571,16 @@ export default function App() {
           <>
             {activeView === 'flow' && (
               <SimplifiedGradingFlow
-                key={`${teacherSession.uid}-${editingResult ? editingResult.id : `new-flow-${flowInitialStep}`}`}
+                key={`${teacherSession.uid}-${editingResult ? editingResult.id : 'grading'}`}
                 rubrics={rubrics}
                 activeRubricId={activeRubricId}
-                defaultSubject={teacherSession.subject}
                 lockedSubject={teacherSession.subject}
-                profile={profile}
-                initialStep={flowInitialStep}
                 onSelectRubric={setActiveRubricId}
-                onSaveRubric={handleSaveRubric}
                 editingResult={editingResult}
                 onCancelEdit={() => setEditingResult(null)}
                 onSaveResult={handleSaveResult}
                 onGoToResults={() => setActiveView('results')}
-                onOpenPrintConverter={(pages) => {
-                  setPrintSourcePages(pages);
-                  setPrintSubMode('handwriting');
-                  setActiveView('print');
-                }}
-                onOpenBookA4Builder={(pages) => {
-                  setPrintSourcePages(pages);
+                onOpenRubricsPage={() => {
                   setPrintSubMode('book_a4');
                   setActiveView('print');
                 }}
@@ -544,13 +593,22 @@ export default function App() {
                 profile={profile}
                 sharedSourcePages={printSourcePages}
                 initialSubMode={printSubMode}
-                onSaveBookRubric={async (rubric) => {
+                lockedSubject={teacherSession.subject}
+                savedRubrics={rubrics}
+                activeRubricId={activeRubricId}
+                onSelectRubric={setActiveRubricId}
+                onDeleteRubric={handleDeleteRubric}
+                onGoToGrading={() => {
+                  setActiveView('flow');
+                }}
+                onSaveBookRubric={async (rubric, options) => {
                   await handleSaveRubric({
                     ...rubric,
                     subject: teacherSession.subject,
                   });
-                  setFlowInitialStep(2);
-                  setActiveView('flow');
+                  if (!options?.stayInBuilder) {
+                    setActiveView('flow');
+                  }
                 }}
                 onConvertItemsToRubric={async (title, items: PrintedItem[]) => {
                   const active =
@@ -582,7 +640,6 @@ export default function App() {
                     })),
                   };
                   await handleSaveRubric(newRubric);
-                  setFlowInitialStep(2);
                   setActiveView('flow');
                 }}
               />

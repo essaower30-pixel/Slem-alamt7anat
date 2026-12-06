@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { Rubric, StudentExamResult, TeacherProfile } from './src/types.ts';
-import { SYRIAN_RUBRIC_PRESETS } from './src/data/syrianPresets.ts';
 import { compareArabicAnswers } from './src/utils/arabicOcrComparison.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -50,7 +49,7 @@ function ensureStore(): StoreData {
   }
   if (!fs.existsSync(STORE_PATH)) {
     const initial: StoreData = {
-      rubrics: SYRIAN_RUBRIC_PRESETS,
+      rubrics: [],
       results: [],
       profile: DEFAULT_PROFILE,
       teachers: [],
@@ -61,26 +60,19 @@ function ensureStore(): StoreData {
   try {
     const raw = fs.readFileSync(STORE_PATH, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<StoreData>;
-    const existingRubrics = Array.isArray(parsed.rubrics) ? parsed.rubrics : [];
-    const presetMap = new Map(SYRIAN_RUBRIC_PRESETS.map((p) => [p.id, p]));
-    const updatedExisting = existingRubrics.map((r) =>
-      presetMap.has(r.id) ? presetMap.get(r.id)! : r
-    );
-    const existingIds = new Set(updatedExisting.map((r) => r.id));
-    const missingPresets = SYRIAN_RUBRIC_PRESETS.filter(
-      (p) => !existingIds.has(p.id)
-    );
-    const mergedRubrics = [...updatedExisting, ...missingPresets];
+    const existingRubrics = Array.isArray(parsed.rubrics)
+      ? parsed.rubrics.filter((r) => !String(r.id || '').startsWith('preset-'))
+      : [];
 
     return {
-      rubrics: mergedRubrics.length > 0 ? mergedRubrics : SYRIAN_RUBRIC_PRESETS,
+      rubrics: existingRubrics,
       results: Array.isArray(parsed.results) ? parsed.results : [],
       profile: parsed.profile ? { ...DEFAULT_PROFILE, ...parsed.profile } : DEFAULT_PROFILE,
       teachers: Array.isArray(parsed.teachers) ? parsed.teachers : [],
     };
   } catch {
     return {
-      rubrics: SYRIAN_RUBRIC_PRESETS,
+      rubrics: [],
       results: [],
       profile: DEFAULT_PROFILE,
       teachers: [],
@@ -402,11 +394,16 @@ async function startServer() {
 
     const store = ensureStore();
     const now = new Date().toISOString();
+    const sanitizedBooks = Array.isArray(rubric.books)
+      ? rubric.books.map((b) => String(b || '').trim()).filter(Boolean).slice(0, 10)
+      : undefined;
+
     const sanitized: Rubric = {
       ...rubric,
       title: rubric.title.trim(),
       gradeLevel: (rubric.gradeLevel || '').trim() || 'الصف التاسع (التعليم الأساسي)',
       subject: (rubric.subject || '').trim() || 'التربية الدينية الإسلامية',
+      ...(sanitizedBooks && sanitizedBooks.length > 0 ? { books: sanitizedBooks } : {}),
       totalMarks: Number(rubric.totalMarks) || rubric.questions.reduce((s, q) => s + Number(q.maxMarks || 0), 0),
       passPercentage: Math.min(90, Math.max(10, Number(rubric.passPercentage) || 40)),
       updatedAt: now,
@@ -419,6 +416,9 @@ async function startServer() {
         maxMarks: Math.max(0.5, Number(q.maxMarks) || 0),
         modelAnswer: (q.modelAnswer || '').trim(),
         gradingNotes: (q.gradingNotes || '').trim(),
+        ...(q.bookName?.trim() ? { bookName: q.bookName.trim() } : {}),
+        ...(q.passageTitle?.trim() ? { passageTitle: q.passageTitle.trim() } : {}),
+        ...(q.passageText?.trim() ? { passageText: q.passageText.trim() } : {}),
       })),
     };
 

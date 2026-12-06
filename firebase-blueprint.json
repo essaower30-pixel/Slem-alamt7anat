@@ -90,6 +90,10 @@
           "minLength": 1,
           "maxLength": 80
         },
+        "books": {
+          "type": "array",
+          "description": "Optional list of book names for multi-book subjects"
+        },
         "totalMarks": {
           "type": "number"
         },

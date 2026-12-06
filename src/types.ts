@@ -17,6 +17,9 @@ export interface RubricQuestion {
   maxMarks: number;
   modelAnswer: string;
   gradingNotes: string;
+  bookName?: string;
+  passageTitle?: string;
+  passageText?: string;
 }
 
 export interface Rubric {
@@ -25,6 +28,7 @@ export interface Rubric {
   gradeLevel: string;
   section?: string;
   subject: string;
+  books?: string[];
   totalMarks: number;
   passPercentage: number;
   createdAt: string;
@@ -115,12 +119,14 @@ export interface ExamParagraphQuestionData {
   question_text: string;
   marks: number;
   model_answer?: string;
+  bookName?: string;
 }
 
 export interface ExamParagraphData {
   paragraph_id: number;
   id: string;
   title?: string;
+  bookName?: string;
   extracted_text: string;
   direction: 'auto' | 'rtl' | 'ltr';
   sourceImageUrl?: string;

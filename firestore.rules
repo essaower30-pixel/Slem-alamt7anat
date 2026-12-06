@@ -82,6 +82,7 @@ service cloud.firestore {
           'gradeLevel',
           'section',
           'subject',
+          'books',
           'totalMarks',
           'passPercentage',
           'questions',
@@ -95,6 +96,7 @@ service cloud.firestore {
         && data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 100
         && data.section is string && data.section.size() <= 60
         && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80
+        && (!('books' in data) || (data.books is list && data.books.size() <= 10 && (data.books.size() == 0 || data.books[0] is string)))
         && data.totalMarks is number && data.totalMarks >= 1 && data.totalMarks <= 1000
         && data.passPercentage is number && data.passPercentage >= 0 && data.passPercentage <= 100
         && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 50
@@ -215,6 +217,7 @@ service cloud.firestore {
           'title',
           'gradeLevel',
           'section',
+          'books',
           'totalMarks',
           'passPercentage',
           'questions',

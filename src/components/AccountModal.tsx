@@ -3,6 +3,7 @@ import { X, Save, CheckCircle2, AlertTriangle, Lock, LogOut } from 'lucide-react
 import type { TeacherProfile } from '../types';
 import { SYRIAN_SUBJECTS } from '../data/syrianPresets';
 import { AppQrShareBox } from './AppQrShareBox';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AccountModalProps {
   isOpen: boolean;
@@ -137,7 +138,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
             </div>
           </div>
 
-          {/* App Link & Install QR Code inside My Account */}
+          {/* App Install, Offline Engine & QR Code inside My Account */}
+          <PWAInstallButton />
           <AppQrShareBox />
 
           <div>

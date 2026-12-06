@@ -530,6 +530,9 @@ export async function fetchRubricsFromFirestore(
         gradeLevel: String(data.gradeLevel || ''),
         section: String(data.section || ''),
         subject: String(data.subject || ''),
+        books: Array.isArray(data.books)
+          ? data.books.map((b) => String(b || '').trim()).filter(Boolean).slice(0, 10)
+          : undefined,
         totalMarks: Number(data.totalMarks || 100),
         passPercentage: Number(data.passPercentage ?? 40),
         questions: Array.isArray(data.questions)
@@ -562,6 +565,11 @@ export async function saveRubricToFirestore(
   if (!auth.currentUser || auth.currentUser.uid !== uid) return;
   const docId = sanitizeDocId(rubric.id, 'rubric');
   const path = `rubrics/${docId}`;
+  const cleanBooks = (rubric.books || [])
+    .map((b) => String(b || '').trim().slice(0, 60))
+    .filter(Boolean)
+    .slice(0, 10);
+
   const cleanQuestions = (rubric.questions || []).slice(0, 50).map((q, idx) => ({
     id: String(q.id || `q-${idx + 1}`),
     order: Number(q.order || idx + 1),
@@ -570,6 +578,15 @@ export async function saveRubricToFirestore(
     maxMarks: Math.max(0.5, Number(q.maxMarks) || 1),
     modelAnswer: String(q.modelAnswer || '').slice(0, 1000),
     gradingNotes: String(q.gradingNotes || '').slice(0, 400),
+    ...(q.bookName?.trim()
+      ? { bookName: String(q.bookName).trim().slice(0, 60) }
+      : {}),
+    ...(q.passageTitle?.trim()
+      ? { passageTitle: String(q.passageTitle).trim().slice(0, 160) }
+      : {}),
+    ...(q.passageText?.trim()
+      ? { passageText: String(q.passageText).trim().slice(0, 1500) }
+      : {}),
   }));
 
   if (cleanQuestions.length === 0) return;
@@ -582,6 +599,7 @@ export async function saveRubricToFirestore(
         title: String(rubric.title || 'سلم تصحيح').slice(0, 200),
         gradeLevel: String(rubric.gradeLevel || 'الصف السابع').slice(0, 100),
         section: String(rubric.section || '').slice(0, 60),
+        books: cleanBooks,
         totalMarks: Math.max(1, Math.min(1000, Number(rubric.totalMarks) || 100)),
         passPercentage: Math.max(
           0,
@@ -601,6 +619,7 @@ export async function saveRubricToFirestore(
           0,
           80
         ),
+        books: cleanBooks,
         totalMarks: Math.max(1, Math.min(1000, Number(rubric.totalMarks) || 100)),
         passPercentage: Math.max(
           0,
@@ -615,6 +634,23 @@ export async function saveRubricToFirestore(
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.toLowerCase().includes('permission')) {
       handleFirestoreError(err, OperationType.WRITE, path);
+    }
+  }
+}
+
+export async function deleteRubricFromFirestore(
+  uid: string,
+  rubricId: string
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  const docId = sanitizeDocId(rubricId, 'rubric');
+  const path = `rubrics/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'rubrics', docId));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('permission')) {
+      handleFirestoreError(err, OperationType.DELETE, path);
     }
   }
 }

@@ -45,8 +45,17 @@ interface HandwritingToPrintConverterProps {
   profile?: TeacherProfile;
   sharedSourcePages?: ExamPageImage[];
   initialSubMode?: 'handwriting' | 'book_a4';
+  lockedSubject?: string;
+  savedRubrics?: Rubric[];
+  activeRubricId?: string;
+  onSelectRubric?: (id: string) => void;
+  onDeleteRubric?: (id: string) => Promise<void>;
+  onGoToGrading?: () => void;
   onConvertItemsToRubric?: (title: string, items: PrintedItem[]) => void;
-  onSaveBookRubric?: (rubric: Rubric) => Promise<void>;
+  onSaveBookRubric?: (
+    rubric: Rubric,
+    options?: { stayInBuilder?: boolean }
+  ) => Promise<void>;
 }
 
 export const HandwritingToPrintConverter: React.FC<
@@ -55,6 +64,12 @@ export const HandwritingToPrintConverter: React.FC<
   profile,
   sharedSourcePages,
   initialSubMode = 'book_a4',
+  lockedSubject,
+  savedRubrics,
+  activeRubricId,
+  onSelectRubric,
+  onDeleteRubric,
+  onGoToGrading,
   onConvertItemsToRubric,
   onSaveBookRubric,
 }) => {
@@ -332,7 +347,7 @@ export const HandwritingToPrintConverter: React.FC<
           }`}
         >
           <BookOpen className="w-4 h-4 shrink-0" />
-          <span>ورقة امتحان A4 من الكتاب</span>
+          <span>إعداد وحفظ السلم (A4 والكتب)</span>
         </button>
 
         <button
@@ -354,6 +369,12 @@ export const HandwritingToPrintConverter: React.FC<
           profile={profile}
           initialPages={sharedSourcePages}
           defaultSubject={profile?.defaultSubject}
+          lockedSubject={lockedSubject}
+          savedRubrics={savedRubrics}
+          activeRubricId={activeRubricId}
+          onSelectRubric={onSelectRubric}
+          onDeleteRubric={onDeleteRubric}
+          onGoToGrading={onGoToGrading}
           onSaveAsRubric={onSaveBookRubric}
         />
       ) : (

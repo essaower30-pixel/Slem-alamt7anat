@@ -1,4 +1,3 @@
-import { SYRIAN_RUBRIC_PRESETS } from '../data/syrianPresets';
 import type { Rubric, StudentExamResult, TeacherProfile } from '../types';
 
 const DB_NAME = 'sullam_offline_db_v1';
@@ -17,6 +16,12 @@ export type OfflineMutation =
       id: string;
       type: 'save_rubric';
       payload: Rubric;
+      createdAt: string;
+    }
+  | {
+      id: string;
+      type: 'delete_rubric';
+      payload: { id: string };
       createdAt: string;
     }
   | {
@@ -122,11 +127,12 @@ export async function loadLocalSnapshot(defaultProfile: TeacherProfile): Promise
       idbGet<OfflineMutation[]>(KEYS.queue),
     ]);
 
+  const cleanRubrics = Array.isArray(storedRubrics)
+    ? storedRubrics.filter((r) => !String(r.id || '').startsWith('preset-'))
+    : [];
+
   return {
-    rubrics:
-      Array.isArray(storedRubrics) && storedRubrics.length > 0
-        ? storedRubrics
-        : SYRIAN_RUBRIC_PRESETS,
+    rubrics: cleanRubrics,
     results: Array.isArray(storedResults) ? storedResults : [],
     profile: storedProfile || defaultProfile,
     queue: Array.isArray(storedQueue) ? storedQueue : [],
@@ -170,7 +176,19 @@ export async function enqueueOfflineMutation(
     filtered = existing.filter((m) => m.type !== 'save_profile');
   } else if (nextItem.type === 'save_rubric') {
     filtered = existing.filter(
-      (m) => !(m.type === 'save_rubric' && m.payload.id === nextItem.payload.id)
+      (m) =>
+        !(
+          (m.type === 'save_rubric' || m.type === 'delete_rubric') &&
+          m.payload.id === nextItem.payload.id
+        )
+    );
+  } else if (nextItem.type === 'delete_rubric') {
+    filtered = existing.filter(
+      (m) =>
+        !(
+          (m.type === 'save_rubric' || m.type === 'delete_rubric') &&
+          m.payload.id === nextItem.payload.id
+        )
     );
   } else if (nextItem.type === 'save_result') {
     filtered = existing.filter(
@@ -218,6 +236,11 @@ export async function flushOfflineQueue(): Promise<{
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ rubric: item.payload }),
         });
+      } else if (item.type === 'delete_rubric') {
+        res = await fetch(
+          `/api/rubrics/${encodeURIComponent(item.payload.id)}`,
+          { method: 'DELETE' }
+        );
       } else if (item.type === 'save_result') {
         res = await fetch('/api/results', {
           method: 'POST',
