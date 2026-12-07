@@ -22,9 +22,7 @@ import type { ExamPageImage, Rubric, RubricQuestion, TeacherProfile } from '../t
 import {
   processImageFile,
   safeReadApiJson,
-  shouldFallbackToLocalOcr,
 } from '../utils/gradingHelpers';
-import { runLocalHandwritingOcr } from '../utils/localOcr';
 import {
   generatePrintedSheetImageFile,
   generatePrintedSheetPdfFile,
@@ -34,6 +32,7 @@ import {
 import { CameraModal } from './CameraModal';
 import { ImageCropModal } from './ImageCropPanel';
 import { BookExamA4Builder } from './BookExamA4Builder';
+import { BidiText } from './BidiText';
 
 export interface PrintedItem {
   number: string;
@@ -45,6 +44,7 @@ interface HandwritingToPrintConverterProps {
   profile?: TeacherProfile;
   sharedSourcePages?: ExamPageImage[];
   initialSubMode?: 'handwriting' | 'book_a4';
+  onSubModeChange?: (mode: 'handwriting' | 'book_a4') => void;
   lockedSubject?: string;
   savedRubrics?: Rubric[];
   activeRubricId?: string;
@@ -65,6 +65,7 @@ export const HandwritingToPrintConverter: React.FC<
   profile,
   sharedSourcePages,
   initialSubMode = 'book_a4',
+  onSubModeChange,
   lockedSubject,
   savedRubrics,
   activeRubricId,
@@ -86,7 +87,10 @@ export const HandwritingToPrintConverter: React.FC<
   const [printedText, setPrintedText] = useState('');
   const [items, setItems] = useState<PrintedItem[]>([]);
   const [textDirection, setTextDirection] = useState<'auto' | 'rtl' | 'ltr'>(
-    'auto'
+    'rtl'
+  );
+  const [resultViewMode, setResultViewMode] = useState<'formatted' | 'edit'>(
+    'formatted'
   );
   const [isConverting, setIsConverting] = useState(false);
   const [busyExport, setBusyExport] = useState<'pdf' | 'image' | null>(null);
@@ -106,57 +110,35 @@ export const HandwritingToPrintConverter: React.FC<
     setIsConverting(true);
     setStatus(null);
     try {
-      try {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
-          throw new Error('Failed to fetch');
-        }
-        const res = await fetch('/api/handwriting-to-print', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            languageHint,
-            images: targetPages.map((p) => ({
-              mimeType: p.mimeType,
-              base64: p.base64,
-            })),
-          }),
-        });
-        const data = await safeReadApiJson<{
-          result: {
-            title?: string;
-            printedText?: string;
-            items?: PrintedItem[];
-          };
-        }>(res);
-        const r = data.result;
-        setTitle(r.title || 'نص محوّل إلى خط طباعة');
-        setPrintedText(r.printedText || '');
-        setItems(Array.isArray(r.items) ? r.items : []);
-        setStatus({
-          type: 'success',
-          text: 'تم تحويل الخط اليدوي إلى خط طباعة بنجاح. يمكنك التعديل والنسخ أو المشاركة عبر واتساب وPDF.',
-        });
-      } catch (apiErr) {
-        if (!shouldFallbackToLocalOcr(apiErr)) {
-          throw apiErr;
-        }
-        // Silent free in-browser Tesseract.js fallback on 429/quota
-        const localRes = await runLocalHandwritingOcr(
-          targetPages.map((p) => p.dataUrl)
-        );
-        if (!localRes.printedText.trim()) {
-          throw new Error(
-            'لم يتم العثور على نص واضح في الصورة. يرجى تحديد النص فقط وإعادة المحاولة.'
-          );
-        }
-        setTitle(localRes.title);
-        setPrintedText(localRes.printedText);
-        setItems(localRes.items);
-        setStatus({
-          type: 'success',
-          text: 'تم استخراج النص محلياً داخل المتصفح بنجاح. يمكنك المراجعة والتعديل والنسخ أو التصدير عبر واتساب وPDF.',
-        });
-      }
+      const res = await fetch('/api/handwriting-to-print', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          languageHint,
+          images: targetPages.map((p) => ({
+            mimeType: p.mimeType,
+            base64: p.base64,
+          })),
+        }),
+      });
+      const data = await safeReadApiJson<{
+        result: {
+          title?: string;
+          detectedLanguage?: 'ar' | 'en' | 'mixed';
+          printedText?: string;
+          items?: PrintedItem[];
+        };
+      }>(res);
+      const r = data.result;
+      setTitle(r.title || 'نص محوّل إلى خط طباعة');
+      setPrintedText(r.printedText || '');
+      setItems(Array.isArray(r.items) ? r.items : []);
+      setTextDirection(r.detectedLanguage === 'en' ? 'ltr' : 'rtl');
+      setResultViewMode('formatted');
+      setStatus({
+        type: 'success',
+        text: 'تم استخراج النص من الصورة عبر Gemini بنجاح. يمكنك التعديل والنسخ أو المشاركة عبر واتساب وPDF.',
+      });
     } catch (err) {
       setStatus({
         type: 'error',
@@ -341,7 +323,10 @@ export const HandwritingToPrintConverter: React.FC<
       <div className="bg-white border border-slate-200 rounded-xl p-1.5 grid grid-cols-2 gap-1.5">
         <button
           type="button"
-          onClick={() => setSubMode('book_a4')}
+          onClick={() => {
+            setSubMode('book_a4');
+            onSubModeChange?.('book_a4');
+          }}
           className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors ${
             subMode === 'book_a4'
               ? 'bg-emerald-700 text-white'
@@ -354,7 +339,10 @@ export const HandwritingToPrintConverter: React.FC<
 
         <button
           type="button"
-          onClick={() => setSubMode('handwriting')}
+          onClick={() => {
+            setSubMode('handwriting');
+            onSubModeChange?.('handwriting');
+          }}
           className={`py-2.5 px-3 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-colors ${
             subMode === 'handwriting'
               ? 'bg-emerald-700 text-white'
@@ -531,44 +519,85 @@ export const HandwritingToPrintConverter: React.FC<
             <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
               <input
                 type="text"
+                dir="rtl"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 aria-label="عنوان الورقة المطبوعة"
                 className="font-display text-sm sm:text-base font-bold text-slate-900 bg-transparent border-b border-transparent focus:border-emerald-700 focus:outline-none min-w-[180px] flex-1"
               />
 
-              <div className="flex items-center gap-1 text-[11px] bg-white border border-slate-200 rounded-lg p-0.5">
-                {(
-                  [
-                    { id: 'auto', label: 'تلقائي' },
-                    { id: 'rtl', label: 'يمين ← يسار' },
-                    { id: 'ltr', label: 'يسار → يمين' },
-                  ] as const
-                ).map((d) => (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 text-[11px] bg-white border border-slate-200 rounded-lg p-0.5">
                   <button
-                    key={d.id}
                     type="button"
-                    onClick={() => setTextDirection(d.id)}
-                    className={`px-2 py-1 rounded-md font-medium transition-colors ${
-                      textDirection === d.id
+                    onClick={() => setResultViewMode('formatted')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                      resultViewMode === 'formatted'
                         ? 'bg-emerald-700 text-white'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    {d.label}
+                    عرض منسّق
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => setResultViewMode('edit')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                      resultViewMode === 'edit'
+                        ? 'bg-emerald-700 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    تعديل النص
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 text-[11px] bg-white border border-slate-200 rounded-lg p-0.5">
+                  {(
+                    [
+                      { id: 'rtl', label: 'يمين ← يسار' },
+                      { id: 'auto', label: 'تلقائي' },
+                      { id: 'ltr', label: 'يسار → يمين' },
+                    ] as const
+                  ).map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => setTextDirection(d.id)}
+                      className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                        textDirection === d.id
+                          ? 'bg-emerald-700 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {d.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
             <div className="p-4 space-y-4">
-              <textarea
-                rows={12}
-                dir={textDirection}
-                value={printedText}
-                onChange={(e) => setPrintedText(e.target.value)}
-                className="w-full p-4 text-sm sm:text-base leading-relaxed font-sans text-slate-900 bg-slate-50/50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-emerald-700"
-              />
+              {resultViewMode === 'formatted' ? (
+                <div
+                  dir={textDirection === 'ltr' ? 'ltr' : 'rtl'}
+                  className="w-full min-h-[240px] p-4 sm:p-5 text-sm sm:text-base leading-relaxed font-sans text-slate-900 bg-slate-50/50 border border-slate-200 rounded-xl"
+                >
+                  <BidiText
+                    text={printedText}
+                    direction={textDirection}
+                    forceRtl={textDirection === 'rtl'}
+                  />
+                </div>
+              ) : (
+                <textarea
+                  rows={12}
+                  dir={textDirection}
+                  value={printedText}
+                  onChange={(e) => setPrintedText(e.target.value)}
+                  className="w-full p-4 text-sm sm:text-base leading-relaxed font-sans text-slate-900 bg-slate-50/50 border border-slate-200 rounded-xl focus:outline-none focus:bg-white focus:border-emerald-700"
+                />
+              )}
 
               {/* Export & WhatsApp Actions */}
               <div className="pt-2 flex flex-wrap items-center gap-2">

@@ -104,13 +104,22 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+const IMAGE_OCR_SYSTEM_INSTRUCTION = [
+  'استخرج النص المكتوب بخط اليد في هذه الصورة بدقة تامة وحرفية. تعرف أولاً على موضوع المادة الدراسية (سواء كانت علمية أو أدبية) واستخدم سياقها لفهم الكلمات غير الواضحة. التزم بالقواعد التالية:',
+  '1. اكتب النصوص العربية بشكل سليم وواضح ومرتب.',
+  '2. إذا وجدت أي رموز علمية، معادلات رياضية، أرقام، أو مصطلحات باللغة الإنجليزية أو الفرنسية، اكتبها بدقة في مكانها الصحيح دون عكس اتجاه الجملة.',
+  '3. حافظ على ترتيب وتنسيق الفقرات والأسئلة كما هي في الورقة.',
+  '4. إذا كانت هناك خيارات متعددة أو إجابات محددة (بدائرة أو خط)، وضح الإجابة المختارة بجانب كل سؤال.',
+].join('\n');
+
 const OCR_MODEL_CHAIN = [
-  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-3.1-flash-lite',
   'gemini-4-hydrogen',
 ] as const;
 
 const GRADING_MODEL_CHAIN = [
+  'gemini-2.5-flash',
   'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
 ] as const;
@@ -128,7 +137,7 @@ async function generateContentWithRetry(
     (m) => (modelCooldownUntil.get(m) || 0) <= now
   );
   const candidates =
-    orderedModels.length > 0 ? orderedModels : [modelOrder[modelOrder.length - 1] || 'gemini-3.1-flash-lite'];
+    orderedModels.length > 0 ? orderedModels : [modelOrder[modelOrder.length - 1] || 'gemini-2.5-flash'];
 
   const attempts: Array<{ model: string; delayMs: number }> = candidates.map(
     (model, idx) => ({
@@ -144,11 +153,17 @@ async function generateContentWithRetry(
       await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
     }
     try {
-      // thinkingLevel is only valid on Gemini 4 series; strip it for 2.5-flash-lite and 3.1-flash-lite
-      const nextConfig =
-        !attempt.model.startsWith('gemini-4-') && params.config?.thinkingConfig
-          ? (({ thinkingConfig: _omit, ...rest }) => rest)(params.config)
-          : params.config;
+      // thinkingLevel is only valid on Gemini 4 series; temperature must not be passed to gemini-4-*
+      let nextConfig = params.config;
+      if (nextConfig) {
+        if (attempt.model.startsWith('gemini-4-')) {
+          const { temperature: _omitTemp, ...rest } = nextConfig;
+          nextConfig = rest;
+        } else if (nextConfig.thinkingConfig) {
+          const { thinkingConfig: _omitThinking, ...rest } = nextConfig;
+          nextConfig = rest;
+        }
+      }
 
       const res = await ai.models.generateContent({
         model: attempt.model,
@@ -203,6 +218,7 @@ async function generateContentWithRetry(
   const combined = new Error(
     `${lastErr instanceof Error ? lastErr.message : String(lastErr)} | attempts: ${attemptErrors.join(' ; ')}`
   );
+  console.error('[Gemini generateContentWithRetry failed]', combined.message);
   throw combined;
 }
 
@@ -230,7 +246,7 @@ function formatGeminiError(err: unknown): { status: number; message: string; det
       return {
         status: 429,
         message:
-          'تم تجاوز حد الحصة المجانية، جارٍ التبديل التلقائي إلى القراءة المحلية المجانية (Tesseract.js).',
+          'تم تجاوز حصة Gemini API المتاحة حالياً. يرجى المحاولة لاحقاً أو التحقق من خطة المفتاح في Settings > Secrets.',
         detail: rawMessage.slice(0, 240),
       };
     }
@@ -238,8 +254,8 @@ function formatGeminiError(err: unknown): { status: number; message: string; det
     return {
       status: 429,
       message: waitSec
-        ? `تم تجاوز حد الطلبات المؤقت (${waitSec} ث). تم التحويل تلقائياً إلى القراءة المحلية المجانية.`
-        : 'تم تجاوز حد الطلبات المؤقت، تم التحويل تلقائياً إلى القراءة المحلية المجانية.',
+        ? `تم تجاوز حد الطلبات المؤقت لخدمة Gemini (${waitSec} ث). يرجى المحاولة بعد قليل.`
+        : 'تم تجاوز حد الطلبات المؤقت لخدمة Gemini. يرجى المحاولة بعد قليل.',
       detail: rawMessage.slice(0, 240),
     };
   }
@@ -248,13 +264,13 @@ function formatGeminiError(err: unknown): { status: number; message: string; det
     return {
       status: 422,
       message: 'الخادم يشهد ضغطاً مؤقتاً الآن. يرجى إعادة المحاولة خلال ثوانٍ قليلة.',
-      detail: rawMessage.slice(0, 240),
+      detail: rawMessage.slice(0, 800),
     };
   }
   return {
     status: 422,
     message: 'تعذر إتمام قراءة الصورة حالياً. يرجى قص الصورة على النص المطلوب فقط وإعادة المحاولة.',
-    detail: rawMessage.slice(0, 240),
+    detail: rawMessage.slice(0, 800),
   };
 }
 
@@ -582,8 +598,8 @@ ${rubricSummaryText}
             parts: [...rubricImageParts, ...imageParts, { text: promptText }],
           },
           config: {
-            systemInstruction:
-              `أنت محرك OCR للخط اليدوي ومصحح رسمي خبير لمادة ${rubric.subject} في المنهاج السوري. تحرص على عدم ظلم أي طالب ذي خط رديء، وتستعين بسياق المادة لقراءة الخطوط الصعبة ومنح الدرجات الجزئية العادلة، وتنبّه المعلم فوراً عند عدم وضوح الخط.`,
+            systemInstruction: IMAGE_OCR_SYSTEM_INSTRUCTION,
+            temperature: 0.1,
             thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
             responseMimeType: 'application/json',
             responseSchema: {
@@ -759,6 +775,8 @@ ${rubricSummaryText}
             ],
           },
           config: {
+            systemInstruction: IMAGE_OCR_SYSTEM_INSTRUCTION,
+            temperature: 0.1,
             thinkingConfig: {
               thinkingLevel: ThinkingLevel.LOW,
             },
@@ -805,12 +823,13 @@ ${rubricSummaryText}
   // Lightweight bounded OCR cache to avoid duplicate API calls & save quota
   const ocrResultCache = new Map<string, { extracted_text: string; has_text: boolean }>();
 
-  // Shared Streamlined Verbatim OCR Helper (gemini-2.5-flash primary + fast Flash fallbacks)
+  // Shared Streamlined Verbatim OCR Helper (gemini-2.5-flash primary + temperature 0.1)
   const runVerbatimOcr = async (
     imageList: Array<{ mimeType?: string; base64: string }>,
     extraHint = ''
   ): Promise<{ extracted_text: string; has_text: boolean }> => {
     const cacheHasher = createHash('sha256');
+    cacheHasher.update('gemini-2.5-flash:t0.1:');
     cacheHasher.update(extraHint);
     for (const img of imageList) {
       cacheHasher.update(img.base64);
@@ -823,8 +842,8 @@ ${rubricSummaryText}
 
     const ai = getAiClient();
     const promptLine = extraHint
-      ? `فرّغ النص الموجود في الصورة حرفياً بدقة تامة (يدعم العربية، الإنجليزية، الفرنسية، والرموز والمعادلات الرياضية والعلمية). ${extraHint}`
-      : 'فرّغ النص الموجود في الصورة حرفياً بدقة تامة بمختلف اللغات والرموز الرياضية والعلمية.';
+      ? `استخرج النص الموجود في الصورة بدقة تامة وحرفية. ${extraHint}`
+      : 'استخرج النص الموجود في الصورة بدقة تامة وحرفية.';
 
     const response = await generateContentWithRetry(
       ai,
@@ -841,8 +860,8 @@ ${rubricSummaryText}
           ],
         },
         config: {
-          systemInstruction:
-            'أنت أداة متخصصة في تفريغ النصوص (OCR) للمعلمين لكافة المواد الدراسية من الصف السابع حتى البكالوريا (التوجيهي). استخرج النص من الصورة حرفياً بدقة تامة مع علامات الترقيم والأسطر سواء كان باللغة العربية أو الإنجليزية أو الفرنسية أو يحتوي رموزاً ومعادلات رياضية وفيزيائية وكيميائية (مثل = × ÷ √ ² π ∑ ≤ ≥) دون أي إضافة أو شرح أو ترجمة.',
+          systemInstruction: IMAGE_OCR_SYSTEM_INSTRUCTION,
+          temperature: 0.1,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
@@ -900,7 +919,7 @@ ${rubricSummaryText}
       res.json(ocr);
     } catch (err) {
       const formatted = formatGeminiError(err);
-      res.status(formatted.status).json({ error: formatted.message });
+      res.status(formatted.status).json({ error: formatted.message, detail: formatted.detail });
     }
   });
 

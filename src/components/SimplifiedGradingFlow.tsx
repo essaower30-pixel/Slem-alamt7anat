@@ -33,13 +33,12 @@ import {
   getSyrianGradeLabel,
   processImageFile,
   safeReadApiJson,
-  shouldFallbackToLocalOcr,
 } from '../utils/gradingHelpers';
-import { runLocalPaperGrading } from '../utils/localOcr';
 import appIconImg from '../assets/images/app_icon_sullam_1795898376129.jpg';
 import heroBannerImg from '../assets/images/hero_islamic_grading_1795898377780.jpg';
 import { CameraModal } from './CameraModal';
 import { groupRubricQuestionsByBook } from '../utils/rubricExportShare';
+import { BidiText } from './BidiText';
 
 interface SimplifiedGradingFlowProps {
   rubrics: Rubric[];
@@ -217,7 +216,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
     setIsGrading(true);
     setBanner(null);
     try {
-      let grading: {
+      type GradingResponse = {
         studentName?: string;
         examNumber?: string;
         generalNotes?: string;
@@ -233,34 +232,22 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
           confidence?: 'high' | 'medium' | 'low';
         }>;
       };
-      let usedOfflineGrading = false;
 
-      try {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
-          throw new Error('Failed to fetch');
-        }
-        const res = await fetch('/api/grade-paper', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            rubric: selectedRubric,
-            images: studentPages.map((p) => ({
-              mimeType: p.mimeType,
-              base64: p.base64,
-            })),
-          }),
-        });
-        const data = await safeReadApiJson<{
-          grading: typeof grading;
-        }>(res);
-        grading = data.grading;
-      } catch (apiErr) {
-        if (!shouldFallbackToLocalOcr(apiErr)) {
-          throw apiErr;
-        }
-        usedOfflineGrading = true;
-        grading = await runLocalPaperGrading(selectedRubric, studentPages);
-      }
+      const res = await fetch('/api/grade-paper', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rubric: selectedRubric,
+          images: studentPages.map((p) => ({
+            mimeType: p.mimeType,
+            base64: p.base64,
+          })),
+        }),
+      });
+      const data = await safeReadApiJson<{
+        grading: GradingResponse;
+      }>(res);
+      const grading = data.grading;
 
       if (grading.studentName) setStudentName(grading.studentName);
       if (grading.examNumber) setExamNumber(grading.examNumber);
@@ -291,9 +278,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
       setViewPhase('result');
       setBanner({
         type: 'success',
-        text: usedOfflineGrading
-          ? 'تم استخراج نص الورقة ومقارنته بالسلم محلياً (بدون إنترنت). يمكنك مراجعة وتعديل العلامات ثم الحفظ.'
-          : 'تم استخراج خط الطالب ومقارنته بالسلم المحفوظ وحساب العلامة المستحقة.',
+        text: 'تم استخراج خط الطالب ومقارنته بالسلم المحفوظ وحساب العلامة المستحقة عبر Gemini.',
       });
     } catch (err) {
       setBanner({
@@ -754,12 +739,21 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
                                           س{displayOrder}
                                         </span>
                                         <span className="font-semibold text-slate-900">
-                                          {q.title || `السؤال ${displayOrder}`}
+                                          <BidiText
+                                            text={q.title || `السؤال ${displayOrder}`}
+                                            inline
+                                            forceRtl
+                                          />
                                         </span>
                                       </div>
                                       {q.modelAnswer && (
                                         <div className="text-[11px] text-slate-600 line-clamp-1">
-                                          الحل: {q.modelAnswer}
+                                          الحل:{' '}
+                                          <BidiText
+                                            text={q.modelAnswer}
+                                            inline
+                                            forceRtl
+                                          />
                                         </div>
                                       )}
                                     </div>
@@ -1087,8 +1081,11 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
               <div key={qr.questionId} className="py-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-sm sm:text-base font-semibold text-slate-900">
-                      {qr.questionTitle}
+                    <h3
+                      dir="rtl"
+                      className="bidi-rtl-block text-sm sm:text-base font-semibold text-slate-900"
+                    >
+                      <BidiText text={qr.questionTitle} inline forceRtl />
                     </h3>
                     <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-1.5">
                       <span>
@@ -1152,19 +1149,25 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
                 {(qr.ocrTranscribedText ||
                   qr.studentAnswerSummary ||
                   qr.aiFeedback) && (
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1 leading-relaxed">
+                  <div
+                    dir="rtl"
+                    className="bidi-rtl-block p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-2 leading-relaxed"
+                  >
                     {(qr.ocrTranscribedText || qr.studentAnswerSummary) && (
-                      <p className="text-slate-700">
-                        <strong className="text-slate-900">
-                          إجابة الطالب (OCR):{' '}
+                      <div className="text-slate-700 space-y-1">
+                        <strong className="text-slate-900 block">
+                          إجابة الطالب (OCR):
                         </strong>
-                        {qr.ocrTranscribedText || qr.studentAnswerSummary}
-                      </p>
+                        <BidiText
+                          text={qr.ocrTranscribedText || qr.studentAnswerSummary}
+                          forceRtl
+                        />
+                      </div>
                     )}
                     {qr.aiFeedback && (
                       <p className="text-slate-600">
                         <strong className="text-slate-800">سبب العلامة: </strong>
-                        {qr.aiFeedback}
+                        <BidiText text={qr.aiFeedback} inline forceRtl />
                       </p>
                     )}
                   </div>
@@ -1180,6 +1183,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
               </label>
               <input
                 type="text"
+                dir="rtl"
                 value={teacherNotes}
                 onChange={(e) => setTeacherNotes(e.target.value)}
                 placeholder="ملاحظة اختيارية تحفظ مع نتيجة الطالب..."

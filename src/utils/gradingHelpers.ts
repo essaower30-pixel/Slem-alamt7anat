@@ -214,30 +214,6 @@ export class ApiRequestError extends Error {
   }
 }
 
-export function shouldFallbackToLocalOcr(err: unknown): boolean {
-  if (err instanceof ApiRequestError) {
-    return (
-      err.status === 429 ||
-      err.status === 422 ||
-      err.status === 500 ||
-      err.status === 502 ||
-      err.status === 503 ||
-      err.status === 504 ||
-      err.status === 400
-    );
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  return (
-    msg.includes('429') ||
-    msg.includes('الحصة') ||
-    msg.includes('الاستخدام') ||
-    msg.includes('المهلة') ||
-    msg.includes('ضغطاً') ||
-    msg.includes('Failed to fetch') ||
-    msg.includes('NetworkError')
-  );
-}
-
 /**
  * Safely parses JSON from fetch responses and translates proxy/HTML errors
  * (e.g. 413, 502, 504 <!doctype html>) into clear Arabic feedback.

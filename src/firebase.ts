@@ -30,7 +30,6 @@ import {
   initializeFirestore,
   memoryLocalCache,
   persistentLocalCache,
-  persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseAppletConfig from '../firebase-applet-config.json';
@@ -43,7 +42,7 @@ function createFirestoreInstance(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId;
   const networkSettings =
     typeof window !== 'undefined'
-      ? { experimentalForceLongPolling: true }
+      ? { experimentalAutoDetectLongPolling: true }
       : {};
 
   try {
@@ -54,9 +53,7 @@ function createFirestoreInstance(): Firestore {
         ignoreUndefinedProperties: true,
         localCache:
           typeof window !== 'undefined'
-            ? persistentLocalCache({
-                tabManager: persistentMultipleTabManager(),
-              })
+            ? persistentLocalCache()
             : memoryLocalCache(),
       },
       dbId

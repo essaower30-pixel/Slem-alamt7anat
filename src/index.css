@@ -23,6 +23,24 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  .bidi-rtl-block {
+    direction: rtl;
+    text-align: right;
+    unicode-bidi: isolate;
+  }
+
+  .bidi-ltr-block {
+    direction: ltr;
+    text-align: left;
+    unicode-bidi: isolate;
+  }
+
+  .bidi-ltr-run {
+    direction: ltr;
+    unicode-bidi: isolate;
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 /* Smooth subtle scrollbars for long rubrics and paper viewers */

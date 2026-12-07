@@ -23,7 +23,6 @@ import { ResultsLedger } from './components/ResultsLedger';
 import { ArchitectureBlueprint } from './components/ArchitectureBlueprint';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { exportResultsToExcel } from './utils/excelExport';
-import { prewarmOfflineOcr } from './utils/localOcr';
 import {
   deleteResultFromFirestore,
   deleteRubricFromFirestore,
@@ -69,13 +68,60 @@ function filterTeacherRubrics(list: Rubric[], subject: string): Rubric[] {
   );
 }
 
+const ACTIVE_VIEW_STORAGE_KEY = 'sullam_active_view_v1';
+const PRINT_SUBMODE_STORAGE_KEY = 'sullam_print_submode_v1';
+const ACTIVE_RUBRIC_STORAGE_KEY = 'sullam_active_rubric_v1';
+
+const VALID_APP_VIEWS: readonly AppView[] = [
+  'flow',
+  'print',
+  'results',
+  'architecture',
+];
+
+function getSavedActiveView(): AppView {
+  try {
+    const saved = localStorage.getItem(ACTIVE_VIEW_STORAGE_KEY);
+    if (saved && VALID_APP_VIEWS.includes(saved as AppView)) {
+      return saved as AppView;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'flow';
+}
+
+function getSavedPrintSubMode(): 'handwriting' | 'book_a4' {
+  try {
+    const saved = localStorage.getItem(PRINT_SUBMODE_STORAGE_KEY);
+    if (saved === 'handwriting' || saved === 'book_a4') {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'book_a4';
+}
+
+function getSavedActiveRubricId(): string {
+  try {
+    return localStorage.getItem(ACTIVE_RUBRIC_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
 export default function App() {
   const [teacherSession, setTeacherSession] = useState<TeacherSession | null>(
     () => getSavedTeacherSession()
   );
-  const [activeView, setActiveView] = useState<AppView>('flow');
+  const [activeView, setActiveView] = useState<AppView>(() =>
+    getSavedActiveView()
+  );
   const [rubrics, setRubrics] = useState<Rubric[]>([]);
-  const [activeRubricId, setActiveRubricId] = useState<string>('');
+  const [activeRubricId, setActiveRubricId] = useState<string>(() =>
+    getSavedActiveRubricId()
+  );
   const [results, setResults] = useState<StudentExamResult[]>([]);
   const [profile, setProfile] = useState<TeacherProfile>(() => {
     const saved = getSavedTeacherSession();
@@ -95,7 +141,7 @@ export default function App() {
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [printSourcePages, setPrintSourcePages] = useState<ExamPageImage[]>([]);
   const [printSubMode, setPrintSubMode] = useState<'handwriting' | 'book_a4'>(
-    'book_a4'
+    () => getSavedPrintSubMode()
   );
   const [startBlankRubricKey, setStartBlankRubricKey] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
@@ -229,7 +275,12 @@ export default function App() {
           teacherSession.subject
         );
         setRubrics(filteredRubrics);
-        setActiveRubricId(filteredRubrics[0]?.id || '');
+        const savedRubricId = getSavedActiveRubricId();
+        setActiveRubricId(
+          filteredRubrics.some((r) => r.id === savedRubricId)
+            ? savedRubricId
+            : filteredRubrics[0]?.id || ''
+        );
         if (filteredRubrics.length !== snapshot.rubrics.length) {
           void persistLocalRubrics(filteredRubrics);
         }
@@ -250,30 +301,14 @@ export default function App() {
 
     void initOfflineFirst();
 
-    const warmTimer = setTimeout(() => {
-      if (typeof navigator === 'undefined' || navigator.onLine) {
-        void prewarmOfflineOcr().then((ok) => {
-          if (ok && typeof window !== 'undefined') {
-            window.dispatchEvent(new Event('sullam:offline-ocr-ready'));
-          }
-        });
-      }
-    }, 1800);
-
     const handleOnline = () => {
       void syncWithBackendAndFirestore(teacherSession, true);
-      void prewarmOfflineOcr().then((ok) => {
-        if (ok && typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('sullam:offline-ocr-ready'));
-        }
-      });
     };
 
     window.addEventListener('online', handleOnline);
 
     return () => {
       cancelled = true;
-      clearTimeout(warmTimer);
       window.removeEventListener('online', handleOnline);
     };
   }, [teacherSession, syncWithBackendAndFirestore]);
@@ -292,11 +327,48 @@ export default function App() {
     setActiveView('flow');
   };
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(ACTIVE_VIEW_STORAGE_KEY, activeView);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeView]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PRINT_SUBMODE_STORAGE_KEY, printSubMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [printSubMode]);
+
+  useEffect(() => {
+    try {
+      if (activeRubricId) {
+        localStorage.setItem(ACTIVE_RUBRIC_STORAGE_KEY, activeRubricId);
+      } else {
+        localStorage.removeItem(ACTIVE_RUBRIC_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeRubricId]);
+
   const handleLogout = async () => {
     await logoutTeacherAccount();
     setTeacherSession(null);
     setEditingResult(null);
     setActiveView('flow');
+    setPrintSubMode('book_a4');
+    setActiveRubricId('');
+    try {
+      localStorage.removeItem(ACTIVE_VIEW_STORAGE_KEY);
+      localStorage.removeItem(PRINT_SUBMODE_STORAGE_KEY);
+      localStorage.removeItem(ACTIVE_RUBRIC_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   const handleSaveRubric = async (rubric: Rubric) => {
@@ -597,6 +669,7 @@ export default function App() {
                 profile={profile}
                 sharedSourcePages={printSourcePages}
                 initialSubMode={printSubMode}
+                onSubModeChange={setPrintSubMode}
                 lockedSubject={teacherSession.subject}
                 savedRubrics={rubrics}
                 activeRubricId={activeRubricId}

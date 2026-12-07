@@ -5,11 +5,8 @@ import {
   X,
   CheckCircle2,
   QrCode,
-  HardDriveDownload,
-  Loader2,
 } from 'lucide-react';
 import { AppQrShareBox } from './AppQrShareBox';
-import { isOfflineOcrCached, prewarmOfflineOcr } from '../utils/localOcr';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -40,8 +37,6 @@ export const PWAInstallButton: React.FC = () => {
   const [showInstructionsModal, setShowInstructionsModal] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [isIOS] = useState<boolean>(getIsIOS);
-  const [offlineReady, setOfflineReady] = useState<boolean>(isOfflineOcrCached);
-  const [isPreparingOffline, setIsPreparingOffline] = useState(false);
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e: Event) => {
@@ -55,13 +50,8 @@ export const PWAInstallButton: React.FC = () => {
       setShowInstructionsModal(false);
     };
 
-    const handleOfflineReady = () => {
-      setOfflineReady(true);
-    };
-
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
-    window.addEventListener('sullam:offline-ocr-ready', handleOfflineReady);
 
     return () => {
       window.removeEventListener(
@@ -69,22 +59,8 @@ export const PWAInstallButton: React.FC = () => {
         handleBeforeInstallPrompt
       );
       window.removeEventListener('appinstalled', handleAppInstalled);
-      window.removeEventListener('sullam:offline-ocr-ready', handleOfflineReady);
     };
   }, []);
-
-  const handlePrepareOffline = async () => {
-    if (isPreparingOffline) return;
-    setIsPreparingOffline(true);
-    try {
-      const ok = await prewarmOfflineOcr();
-      if (ok) {
-        setOfflineReady(true);
-      }
-    } finally {
-      setIsPreparingOffline(false);
-    }
-  };
 
   const handleInstallClick = async () => {
     if (deferredPrompt) {
@@ -111,51 +87,19 @@ export const PWAInstallButton: React.FC = () => {
           <div className="min-w-0">
             <div className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
               {isInstalled
-                ? 'التطبيق مثبّت ويعمل بدون إنترنت'
-                : 'تثبيت «سلم - مصحح أوراق الامتحانات» والعمل أوفلاين'}
+                ? 'التطبيق مثبّت على جهازك'
+                : 'تثبيت «سلم - مصحح أوراق الامتحانات»'}
             </div>
             <div className="text-[11px] sm:text-xs text-slate-600 truncate">
-              {offlineReady
-                ? 'محرك القراءة العربي والإنجليزي جاهز بدون إنترنت على هذا الجهاز'
-                : 'احفظ التطبيق للعمل الكامل بدون إنترنت · '}
-              {!offlineReady && (
-                <strong className="text-emerald-800">
-                  عيسى عوير أبو محمد · <span dir="ltr">0982215383</span>
-                </strong>
-              )}
+              احفظ التطبيق على الشاشة الرئيسية للوصول السريع ·{' '}
+              <strong className="text-emerald-800">
+                عيسى عوير أبو محمد · <span dir="ltr">0982215383</span>
+              </strong>
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handlePrepareOffline}
-            disabled={isPreparingOffline}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors shrink-0 ${
-              offlineReady
-                ? 'text-emerald-900 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
-                : 'text-slate-700 bg-slate-50 border-slate-200 hover:bg-slate-100'
-            }`}
-          >
-            {isPreparingOffline ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
-                <span>جارٍ التجهيز أوفلاين...</span>
-              </>
-            ) : offlineReady ? (
-              <>
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                <span>جاهز بدون إنترنت</span>
-              </>
-            ) : (
-              <>
-                <HardDriveDownload className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                <span>تجهيز للعمل أوفلاين</span>
-              </>
-            )}
-          </button>
-
           {!isInstalled && (
             <>
               <button

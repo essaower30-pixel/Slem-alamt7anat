@@ -36,6 +36,7 @@ import {
   shareOrDownloadFile,
   type A4ExamSheetInput,
 } from '../utils/rubricExportShare';
+import { BidiText } from './BidiText';
 
 interface ExamPreviewScreenProps {
   examDoc: ExamDocumentData;
@@ -601,8 +602,18 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
                                   : `Passage (${entry.paragraphIndex}):`}
                             </span>
                           </div>
-                          <div className="text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap text-slate-900">
-                            {entry.bodyText}
+                          <div className="text-sm sm:text-[15px] leading-relaxed text-slate-900">
+                            <BidiText
+                              text={entry.bodyText}
+                              direction={
+                                entry.direction === 'ltr'
+                                  ? 'ltr'
+                                  : sheetIsRtl
+                                    ? 'rtl'
+                                    : 'auto'
+                              }
+                              forceRtl={sheetIsRtl && entry.direction !== 'ltr'}
+                            />
                           </div>
                         </div>
                       )}
@@ -614,7 +625,7 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
                             return (
                               <div
                                 key={q.id}
-                                dir="auto"
+                                dir={sheetIsRtl ? 'rtl' : 'ltr'}
                                 className="flex items-start justify-between gap-3 border-b border-slate-200 pb-2 text-sm leading-relaxed"
                               >
                                 <div className="font-medium text-slate-900 flex-1">
@@ -624,8 +635,15 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
                                       : `${runningQuestionNum}.`}
                                   </span>
                                   <span>
-                                    {q.title.trim() ||
-                                      `السؤال ${runningQuestionNum}`}
+                                    <BidiText
+                                      text={
+                                        q.title.trim() ||
+                                        `السؤال ${runningQuestionNum}`
+                                      }
+                                      inline
+                                      direction={sheetIsRtl ? 'rtl' : 'ltr'}
+                                      forceRtl={sheetIsRtl}
+                                    />
                                   </span>{' '}
                                   <span
                                     dir="rtl"

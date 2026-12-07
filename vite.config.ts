@@ -59,11 +59,10 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2,gz}'],
-          globIgnores: ['ocr/core/**'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           navigateFallback: null,
-          navigateFallbackDenylist: [/^\/api\//, /^\/ocr\//],
+          navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
               urlPattern: ({ request }) => request.mode === 'navigate',
@@ -71,20 +70,6 @@ export default defineConfig(() => {
               options: {
                 cacheName: 'app-shell-pages',
                 networkTimeoutSeconds: 2,
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: ({ url }) => url.pathname.includes('/ocr/'),
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'local-ocr-engine-cache',
-                expiration: {
-                  maxEntries: 20,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
                 cacheableResponse: {
                   statuses: [0, 200],
                 },
@@ -112,20 +97,6 @@ export default defineConfig(() => {
                 expiration: {
                   maxEntries: 10,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/(cdn\.jsdelivr\.net|tessdata\.projectnaptha\.com)\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'tesseract-ocr-cache',
-                expiration: {
-                  maxEntries: 20,
-                  maxAgeSeconds: 60 * 60 * 24 * 90,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

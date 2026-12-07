@@ -13,6 +13,7 @@ import {
 import type { Rubric, StudentExamResult, TeacherProfile } from '../types';
 import { exportResultsToExcel } from '../utils/excelExport';
 import { formatArabicDate } from '../utils/gradingHelpers';
+import { BidiText } from './BidiText';
 
 interface ResultsLedgerProps {
   results: StudentExamResult[];
@@ -399,25 +400,28 @@ export const ResultsLedger: React.FC<ResultsLedgerProps> = ({
 
               <div className="divide-y divide-slate-200">
                 {inspectingResult.questionResults.map((qr) => (
-                  <div key={qr.questionId} className="py-3 space-y-1">
+                  <div key={qr.questionId} dir="rtl" className="bidi-rtl-block py-3 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-semibold text-slate-900">
-                        {qr.questionTitle}
+                        <BidiText text={qr.questionTitle} inline forceRtl />
                       </span>
-                      <span className="text-sm font-bold text-emerald-800 tabular-nums">
+                      <span className="text-sm font-bold text-emerald-800 tabular-nums shrink-0">
                         {qr.score} / {qr.maxMarks}
                       </span>
                     </div>
-                    {qr.studentAnswerSummary && (
-                      <p className="text-xs text-slate-700">
-                        <strong>إجابة الطالب: </strong>
-                        {qr.studentAnswerSummary}
-                      </p>
+                    {(qr.ocrTranscribedText || qr.studentAnswerSummary) && (
+                      <div className="text-xs text-slate-700 space-y-0.5 leading-relaxed">
+                        <strong className="block">إجابة الطالب:</strong>
+                        <BidiText
+                          text={qr.ocrTranscribedText || qr.studentAnswerSummary}
+                          forceRtl
+                        />
+                      </div>
                     )}
                     {qr.aiFeedback && (
-                      <p className="text-xs text-slate-600">
+                      <p className="text-xs text-slate-600 leading-relaxed">
                         <strong>ملاحظة التصحيح: </strong>
-                        {qr.aiFeedback}
+                        <BidiText text={qr.aiFeedback} inline forceRtl />
                       </p>
                     )}
                   </div>
@@ -425,9 +429,12 @@ export const ResultsLedger: React.FC<ResultsLedgerProps> = ({
               </div>
 
               {inspectingResult.teacherNotes && (
-                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                <div
+                  dir="rtl"
+                  className="bidi-rtl-block p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700"
+                >
                   <strong>ملاحظات المعلم: </strong>
-                  {inspectingResult.teacherNotes}
+                  <BidiText text={inspectingResult.teacherNotes} inline forceRtl />
                 </div>
               )}
             </div>

@@ -36,9 +36,7 @@ import {
   clampScore,
   processImageFile,
   safeReadApiJson,
-  shouldFallbackToLocalOcr,
 } from '../utils/gradingHelpers';
-import { runLocalPassageOcr } from '../utils/localOcr';
 import { CameraModal } from './CameraModal';
 import { ImageCropModal } from './ImageCropPanel';
 import { ExamPreviewScreen } from './ExamPreviewScreen';
@@ -198,6 +196,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
   }, [customOnlyRubrics, activeRubricId]);
 
   const loadInitialDraft = (): Partial<{
+    viewMode: 'editor' | 'preview';
     editingRubricId: string | null;
     schoolName: string;
     subject: string;
@@ -265,7 +264,9 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
   const [initialDraft] = useState(() =>
     startBlank ? {} : loadInitialDraft()
   );
-  const [viewMode, setViewMode] = useState<'editor' | 'preview'>('editor');
+  const [viewMode, setViewMode] = useState<'editor' | 'preview'>(() =>
+    !startBlank && initialDraft.viewMode === 'preview' ? 'preview' : 'editor'
+  );
 
   const [editingRubricId, setEditingRubricId] = useState<string | null>(() => {
     if (startBlank) return null;
@@ -425,6 +426,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
       localStorage.setItem(
         DRAFT_KEY,
         JSON.stringify({
+          viewMode,
           editingRubricId,
           schoolName,
           subject: effectiveSubject,
@@ -440,6 +442,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
       // Ignore storage quota errors cleanly
     }
   }, [
+    viewMode,
     editingRubricId,
     schoolName,
     effectiveSubject,
@@ -515,66 +518,37 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
     let resolvedTargetNum = 1;
 
     try {
-      let usedLocalFallback = false;
-
       for (let idx = 0; idx < pages.length; idx++) {
         const page = pages[idx];
         if (idx > 0) {
           await new Promise((resolve) => setTimeout(resolve, 300));
         }
 
-        let passagePayload: {
-          title?: string;
-          bodyText?: string;
-          isArabic?: boolean;
+        const res = await fetch('/api/extract-book-passage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            subject: effectiveSubject,
+            gradeLevel: grade,
+            image: {
+              mimeType: page.mimeType,
+              base64: page.base64,
+            },
+          }),
+        });
+        const data = await safeReadApiJson<{
           extracted_text?: string;
+          has_text?: boolean;
+          passage: {
+            title?: string;
+            bodyText?: string;
+            isArabic?: boolean;
+          };
+        }>(res);
+        const passagePayload = {
+          ...data.passage,
+          extracted_text: data.extracted_text,
         };
-
-        try {
-          if (typeof navigator !== 'undefined' && !navigator.onLine) {
-            throw new Error('Failed to fetch');
-          }
-          const res = await fetch('/api/extract-book-passage', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              subject: effectiveSubject,
-              gradeLevel: grade,
-              image: {
-                mimeType: page.mimeType,
-                base64: page.base64,
-              },
-            }),
-          });
-          const data = await safeReadApiJson<{
-            extracted_text?: string;
-            has_text?: boolean;
-            passage: {
-              title?: string;
-              bodyText?: string;
-              isArabic?: boolean;
-            };
-          }>(res);
-          passagePayload = {
-            ...data.passage,
-            extracted_text: data.extracted_text,
-          };
-        } catch (apiErr) {
-          if (!shouldFallbackToLocalOcr(apiErr)) {
-            throw apiErr;
-          }
-          const localRes = await runLocalPassageOcr(page.dataUrl);
-          if (!localRes.has_text) {
-            throw new Error(
-              'لم يظهر نص واضح في التحديد. يرجى قص الصورة على النص المطلوب فقط أو كتابته يدوياً.'
-            );
-          }
-          usedLocalFallback = true;
-          passagePayload = {
-            ...localRes.passage,
-            extracted_text: localRes.extracted_text,
-          };
-        }
 
         const isAr = passagePayload.isArabic !== false;
         const extractedText = (
@@ -657,9 +631,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
 
       setStatus({
         type: 'success',
-        text: usedLocalFallback
-          ? `تم استخراج النص وإضافته إلى الفقرة (${resolvedTargetNum}) محلياً بنجاح. يمكنك تعديله وإضافة الأسئلة تحته.`
-          : `تم استخراج النص وإضافته إلى الفقرة (${resolvedTargetNum}) بنجاح. أضف أسئلتك وعلاماتها تحته ثم اضغط «حفظ سلم التصحيح».`,
+        text: `تم استخراج النص وإضافته إلى الفقرة (${resolvedTargetNum}) عبر Gemini بنجاح. أضف أسئلتك وعلاماتها تحته ثم اضغط «حفظ وإضافة للتصحيح».`,
       });
     } catch (err) {
       setFailedPages(pages);
@@ -1765,7 +1737,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
                     </div>
                     <textarea
                       rows={para.extracted_text ? 5 : 2}
-                      dir={para.direction}
+                      dir={para.direction === 'ltr' ? 'ltr' : 'rtl'}
                       value={para.extracted_text}
                       onChange={(e) =>
                         updateParagraph(para.id, {
@@ -2065,55 +2037,33 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
             setIsExtracting(true);
             setStatus(null);
             try {
-              let nextTitle: string | undefined;
-              let nextBody = '';
-              let nextIsAr = true;
-
-              try {
-                if (typeof navigator !== 'undefined' && !navigator.onLine) {
-                  throw new Error('Failed to fetch');
-                }
-                const res = await fetch('/api/extract-book-passage', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    subject: effectiveSubject,
-                    gradeLevel: grade,
-                    image: {
-                      mimeType: cropped.mimeType,
-                      base64: cropped.base64,
-                    },
-                  }),
-                });
-                const data = await safeReadApiJson<{
-                  extracted_text?: string;
-                  passage: {
-                    title?: string;
-                    bodyText?: string;
-                    isArabic?: boolean;
-                  };
-                }>(res);
-                nextTitle = (data.passage.title || '').trim() || undefined;
-                nextBody = (
-                  data.passage.bodyText ||
-                  data.extracted_text ||
-                  ''
-                ).trim();
-                nextIsAr = data.passage.isArabic !== false;
-              } catch (apiErr) {
-                if (!shouldFallbackToLocalOcr(apiErr)) {
-                  throw apiErr;
-                }
-                const localRes = await runLocalPassageOcr(cropped.dataUrl);
-                if (!localRes.has_text) {
-                  throw new Error('لم يظهر نص واضح بعد القص.');
-                }
-                nextTitle = localRes.passage.title.trim() || undefined;
-                nextBody = (
-                  localRes.passage.bodyText || localRes.extracted_text
-                ).trim();
-                nextIsAr = localRes.passage.isArabic;
-              }
+              const res = await fetch('/api/extract-book-passage', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  subject: effectiveSubject,
+                  gradeLevel: grade,
+                  image: {
+                    mimeType: cropped.mimeType,
+                    base64: cropped.base64,
+                  },
+                }),
+              });
+              const data = await safeReadApiJson<{
+                extracted_text?: string;
+                passage: {
+                  title?: string;
+                  bodyText?: string;
+                  isArabic?: boolean;
+                };
+              }>(res);
+              const nextTitle = (data.passage.title || '').trim() || undefined;
+              const nextBody = (
+                data.passage.bodyText ||
+                data.extracted_text ||
+                ''
+              ).trim();
+              const nextIsAr = data.passage.isArabic !== false;
 
               updateParagraph(replaceParaId, {
                 sourceImageUrl: cropped.dataUrl,
