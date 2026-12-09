@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ImagePlus,
@@ -19,6 +19,12 @@ import {
   ChevronUp,
   FileCheck2,
   FolderOpen,
+  Crop,
+  PenLine,
+  RefreshCw,
+  Users,
+  Upload,
+  X,
 } from 'lucide-react';
 import type {
   ExamPageImage,
@@ -29,14 +35,18 @@ import type {
 import {
   clampScore,
   createThumbnailDataUrl,
+  cropAndProcessImage,
   getConfidenceLabel,
   getSyrianGradeLabel,
+  parseStudentRosterFile,
+  parseStudentRosterText,
   processImageFile,
   safeReadApiJson,
 } from '../utils/gradingHelpers';
 import appIconImg from '../assets/images/app_icon_sullam_1795898376129.jpg';
 import heroBannerImg from '../assets/images/hero_islamic_grading_1795898377780.jpg';
 import { CameraModal } from './CameraModal';
+import { ImageCropModal } from './ImageCropPanel';
 import { groupRubricQuestionsByBook } from '../utils/rubricExportShare';
 import { BidiText } from './BidiText';
 
@@ -44,6 +54,7 @@ interface SimplifiedGradingFlowProps {
   rubrics: Rubric[];
   activeRubricId: string;
   lockedSubject?: string;
+  schoolName?: string;
   onSelectRubric: (id: string) => void;
   editingResult: StudentExamResult | null;
   onCancelEdit: () => void;
@@ -59,6 +70,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
   rubrics,
   activeRubricId,
   lockedSubject,
+  schoolName,
   onSelectRubric,
   editingResult,
   onCancelEdit,
@@ -130,6 +142,16 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
   });
 
   const [isGrading, setIsGrading] = useState(false);
+  const [isExtractingStudentText, setIsExtractingStudentText] = useState(false);
+  const [isRegradingText, setIsRegradingText] = useState(false);
+  const [studentOcrText, setStudentOcrText] = useState(
+    editingResult?.fullOcrText || ''
+  );
+  const [isEditingFullOcr, setIsEditingFullOcr] = useState(false);
+  const [showFullOcrInResult, setShowFullOcrInResult] = useState(false);
+  const [editingQuestionOcrId, setEditingQuestionOcrId] = useState<
+    string | null
+  >(null);
   const [isSavingResult, setIsSavingResult] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [isDeletingRubric, setIsDeletingRubric] = useState(false);
@@ -141,7 +163,83 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
   } | null>(null);
 
   const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const [cropSession, setCropSession] = useState<{
+    dataUrl: string;
+    replaceIndex?: number;
+  } | null>(null);
   const studentFileInputRef = useRef<HTMLInputElement | null>(null);
+  const rosterFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const getRosterStorageKey = (rubricId?: string) =>
+    rubricId ? `sullam_student_roster_${rubricId}` : 'sullam_student_roster_default';
+
+  const loadRosterFromStorage = (rubricId?: string): string[] => {
+    try {
+      const specific = localStorage.getItem(getRosterStorageKey(rubricId));
+      const raw = specific ?? localStorage.getItem('sullam_student_roster_default');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.map((n) => String(n || '').trim()).filter(Boolean)
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const [studentRoster, setStudentRoster] = useState<string[]>(() =>
+    loadRosterFromStorage(selectedRubric?.id)
+  );
+  const [rosterDraftText, setRosterDraftText] = useState<string>(() =>
+    loadRosterFromStorage(selectedRubric?.id).join('\n')
+  );
+  const [isRosterExpanded, setIsRosterExpanded] = useState(false);
+
+  useEffect(() => {
+    const loaded = loadRosterFromStorage(selectedRubric?.id);
+    setStudentRoster(loaded);
+    setRosterDraftText(loaded.join('\n'));
+  }, [selectedRubric?.id]);
+
+  const persistStudentRoster = (names: string[]) => {
+    const clean = Array.from(
+      new Set(names.map((n) => n.trim().replace(/\s+/g, ' ')).filter((n) => n.length >= 2))
+    );
+    setStudentRoster(clean);
+    setRosterDraftText(clean.join('\n'));
+    try {
+      const payload = JSON.stringify(clean);
+      localStorage.setItem(getRosterStorageKey(selectedRubric?.id), payload);
+      localStorage.setItem('sullam_student_roster_default', payload);
+    } catch {
+      // Ignore storage quota issues safely
+    }
+    return clean;
+  };
+
+  const handleRosterFileImported = async (file: File) => {
+    try {
+      const parsedNames = await parseStudentRosterFile(file);
+      if (parsedNames.length === 0) {
+        setBanner({
+          type: 'error',
+          text: 'لم يتم العثور على أسماء طلاب صالحة داخل الملف. تأكد من وجود عمود للأسماء أو وضع كل اسم في سطر.',
+        });
+        return;
+      }
+      const saved = persistStudentRoster(parsedNames);
+      setIsRosterExpanded(true);
+      setBanner({
+        type: 'success',
+        text: `تم استيراد وحفظ قائمة الصف بنجاح (${saved.length} طالباً). ستُطابَق الأسماء تلقائياً مع أوراق الطلاب.`,
+      });
+    } catch {
+      setBanner({
+        type: 'error',
+        text: 'تعذر قراءة ملف القائمة. يرجى استخدام ملف Excel (.xlsx / .xls) أو CSV أو نصي (.txt).',
+      });
+    }
+  };
 
   const syncQuestionsToResults = (rubric: Rubric | null) => {
     if (!rubric) {
@@ -162,6 +260,12 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
     );
   };
 
+  useEffect(() => {
+    if (!editingResult && viewPhase === 'paper') {
+      syncQuestionsToResults(selectedRubric);
+    }
+  }, [selectedRubric, editingResult, viewPhase]);
+
   const handleStudentFilesAdded = async (files: FileList | File[]) => {
     const imageFiles = Array.from(files).filter((f) =>
       f.type.startsWith('image/')
@@ -171,6 +275,18 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
       return;
     }
     try {
+      if (imageFiles.length === 1) {
+        const rawDataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة.'));
+          reader.onload = () => resolve(reader.result as string);
+          reader.readAsDataURL(imageFiles[0]);
+        });
+        setCropSession({ dataUrl: rawDataUrl });
+        setBanner(null);
+        return;
+      }
+
       const processedList = await Promise.all(
         imageFiles.map((f) => processImageFile(f))
       );
@@ -186,6 +302,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
         if (prev.length === 0) setSelectedPageIdx(0);
         return next;
       });
+      setStudentOcrText('');
       setBanner(null);
     } catch (err) {
       setBanner({
@@ -196,7 +313,80 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
     }
   };
 
-  // Compare Student Paper directly against the Selected Teacher Rubric
+  // Stage 1 standalone: Read student handwriting verbatim via Gemini 2.5 Flash (like Sullam builder)
+  const handleExtractStudentHandwriting = async () => {
+    if (studentPages.length === 0) {
+      setBanner({
+        type: 'error',
+        text: 'يرجى تصوير ورقة الطالب أو استيرادها من الاستديو أولاً.',
+      });
+      return;
+    }
+
+    setIsExtractingStudentText(true);
+    setBanner(null);
+    try {
+      const res = await fetch('/api/ocr-text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schoolName: schoolName || '',
+          studentRoster,
+          rubricContext: selectedRubric
+            ? {
+                title: selectedRubric.title,
+                subject: selectedRubric.subject,
+                gradeLevel: selectedRubric.gradeLevel,
+                questions: selectedRubric.questions.map((q) => ({
+                  order: q.order,
+                  title: q.title,
+                  modelAnswer: q.modelAnswer,
+                })),
+              }
+            : undefined,
+          subjectHint: selectedRubric
+            ? `المادة الدراسية: ${selectedRubric.subject} (${selectedRubric.gradeLevel}). هذه ورقة إجابة طالب بخط اليد.`
+            : 'هذه ورقة إجابة طالب بخط اليد.',
+          images: studentPages.map((p) => ({
+            mimeType: p.mimeType,
+            base64: p.base64,
+          })),
+        }),
+      });
+      const data = await safeReadApiJson<{
+        extracted_text?: string;
+        has_text?: boolean;
+      }>(res);
+      const text = (data.extracted_text || '').trim();
+      if (!text) {
+        setBanner({
+          type: 'error',
+          text: 'لم يظهر نص واضح في الصورة. يمكنك استخدام زر القص لتحديد الإجابات فقط.',
+        });
+        return;
+      }
+      setStudentOcrText(text);
+      setIsEditingFullOcr(false);
+      setBanner({
+        type: 'success',
+        text: 'تم استخراج خط الطالب بنجاح. يمكنك مراجعته أو تعديل أي كلمة غير واضحة قبل التصحيح والمقارنة بالسلم.',
+      });
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'تعذر استخراج خط الطالب حالياً.',
+      });
+    } finally {
+      setIsExtractingStudentText(false);
+    }
+  };
+
+  // Compare Student Paper against Selected Teacher Rubric:
+  // - If printed text (studentOcrText) is already extracted, grade text-only in ~1s (zero image re-upload).
+  // - Otherwise run fast single-pass vision + rubric grading in one request.
   const handleCompareAndGrade = async () => {
     if (!selectedRubric) {
       setBanner({
@@ -205,7 +395,8 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
       });
       return;
     }
-    if (studentPages.length === 0) {
+    const extractedTextReady = studentOcrText.trim();
+    if (studentPages.length === 0 && !extractedTextReady) {
       setBanner({
         type: 'error',
         text: 'يرجى تصوير ورقة الطالب أو استيرادها من الاستديو أولاً.',
@@ -220,6 +411,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
         studentName?: string;
         examNumber?: string;
         generalNotes?: string;
+        fullOcrText?: string;
         questions?: Array<{
           questionId: string;
           score: number;
@@ -238,10 +430,15 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           rubric: selectedRubric,
-          images: studentPages.map((p) => ({
-            mimeType: p.mimeType,
-            base64: p.base64,
-          })),
+          schoolName: schoolName || '',
+          studentRoster,
+          verifiedOcrText: extractedTextReady || undefined,
+          images: extractedTextReady
+            ? []
+            : studentPages.map((p) => ({
+                mimeType: p.mimeType,
+                base64: p.base64,
+              })),
         }),
       });
       const data = await safeReadApiJson<{
@@ -252,6 +449,9 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
       if (grading.studentName) setStudentName(grading.studentName);
       if (grading.examNumber) setExamNumber(grading.examNumber);
       if (grading.generalNotes) setTeacherNotes(grading.generalNotes);
+      if (grading.fullOcrText && !extractedTextReady) {
+        setStudentOcrText(grading.fullOcrText);
+      }
 
       const merged: GradedQuestionResult[] = selectedRubric.questions.map(
         (rq) => {
@@ -275,10 +475,11 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
       );
 
       setQuestionResults(merged);
+      setEditingQuestionOcrId(null);
       setViewPhase('result');
       setBanner({
         type: 'success',
-        text: 'تم استخراج خط الطالب ومقارنته بالسلم المحفوظ وحساب العلامة المستحقة عبر Gemini.',
+        text: 'تم تصحيح الورقة ومقارنتها بالسلم المحفوظ بإنصاف. يمكنك مراجعة العلامة أو أي كلمة قبل الحفظ.',
       });
     } catch (err) {
       setBanner({
@@ -288,6 +489,84 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
       });
     } finally {
       setIsGrading(false);
+    }
+  };
+
+  // Re-evaluate scores cleanly after teacher clarifies illegible handwritten word(s)
+  const handleRegradeFromClarifiedText = async (
+    updatedQuestionResults?: GradedQuestionResult[]
+  ) => {
+    if (!selectedRubric) return;
+    const listToSend = updatedQuestionResults || questionResults;
+    setIsRegradingText(true);
+    setBanner(null);
+    try {
+      const res = await fetch('/api/regrade-text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rubric: selectedRubric,
+          fullOcrText: studentOcrText.trim(),
+          questionEdits: listToSend.map((q) => ({
+            questionId: q.questionId,
+            ocrText: q.ocrTranscribedText || '',
+          })),
+        }),
+      });
+      const data = await safeReadApiJson<{
+        grading: {
+          generalNotes?: string;
+          questions?: Array<{
+            questionId: string;
+            score: number;
+            ocrTranscribedText?: string;
+            studentAnswerSummary?: string;
+            lexicalMatchPercent?: number;
+            matchedKeywords?: string[];
+            missingKeywords?: string[];
+            feedback?: string;
+            confidence?: 'high' | 'medium' | 'low';
+          }>;
+        };
+      }>(res);
+
+      setQuestionResults((prev) =>
+        prev.map((existing) => {
+          const gq = data.grading.questions?.find(
+            (item) => item.questionId === existing.questionId
+          );
+          if (!gq) return existing;
+          return {
+            ...existing,
+            score: clampScore(Number(gq.score), existing.maxMarks),
+            ocrTranscribedText:
+              existing.ocrTranscribedText || gq.ocrTranscribedText || '',
+            studentAnswerSummary:
+              gq.studentAnswerSummary || existing.studentAnswerSummary,
+            lexicalMatchPercent:
+              gq.lexicalMatchPercent ?? existing.lexicalMatchPercent,
+            matchedKeywords: gq.matchedKeywords || existing.matchedKeywords,
+            missingKeywords: gq.missingKeywords || existing.missingKeywords,
+            aiFeedback: gq.feedback || existing.aiFeedback,
+            confidence: gq.confidence || 'high',
+          };
+        })
+      );
+      setEditingQuestionOcrId(null);
+      setBanner({
+        type: 'success',
+        text: 'تمت إعادة مقارنة الإجابات الموضحة بالسلم وتحديث العلامات.',
+      });
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'تعذر إعادة المقارنة حالياً.',
+      });
+    } finally {
+      setIsRegradingText(false);
     }
   };
 
@@ -353,6 +632,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
         teacherNotes: teacherNotes.trim(),
         gradedAt: new Date().toISOString(),
         paperThumbnail: thumb || undefined,
+        fullOcrText: studentOcrText.trim() || undefined,
       };
 
       await onSaveResult(payload);
@@ -365,6 +645,9 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
         setStudentName('');
         setExamNumber('');
         setTeacherNotes('');
+        setStudentOcrText('');
+        setIsEditingFullOcr(false);
+        setEditingQuestionOcrId(null);
         syncQuestionsToResults(selectedRubric);
         setViewPhase('paper');
         setBanner({
@@ -407,7 +690,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
   const currentPage = studentPages[selectedPageIdx];
 
   return (
-    <div className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6 w-full overflow-x-hidden">
+    <div className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6 w-full overflow-x-clip">
       {/* Compact Editorial Banner */}
       <div className="relative w-full max-w-full h-32 sm:h-40 mb-5 rounded-xl overflow-hidden border border-slate-200 bg-gradient-to-br from-emerald-950 via-emerald-900 to-slate-900">
         <img
@@ -458,6 +741,21 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
         }}
       />
 
+      {/* Shared Student Roster Excel / CSV File Input */}
+      <input
+        ref={rosterFileInputRef}
+        type="file"
+        accept=".xlsx,.xls,.csv,.txt,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            void handleRosterFileImported(file);
+          }
+          e.target.value = '';
+        }}
+      />
+
       {banner && (
         <div
           className={`mb-5 p-3.5 rounded-lg border flex items-center justify-between gap-3 text-sm ${
@@ -492,10 +790,10 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
           </div>
           <div className="space-y-1.5">
             <h1 className="font-display text-lg sm:text-xl font-bold text-slate-900">
-              لا توجد سلالم تصحيح محفوظة لمادة {lockedSubject || 'التدريس'} بعد
+              الخطوة الأولى: أدخل سلم التصحيح لمادة {lockedSubject || 'التدريس'}
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              تظهر هنا فقط السلالم التي تقوم بإنشائها وحفظها في مادتك. انتقل إلى صفحة «السلم» لإضافة سلم التصحيح وحفظه ثم عد هنا لتصحيح أوراق الطلاب.
+              تظهر هنا تلقائياً جميع السلالم التي تقوم بإنشائها وحفظها في مادتك. أدخل سلم التصحيح واحفظه الآن ليظهر مباشرة في أعلى صفحة التصحيح.
             </p>
           </div>
           {onOpenRubricsPage && (
@@ -505,7 +803,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
               className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>إنشاء سلم تصحيح جديد</span>
+              <span>إدخال وحفظ سلم التصحيح الآن</span>
             </button>
           )}
         </section>
@@ -782,9 +1080,142 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
             <h1 className="font-display text-lg sm:text-xl font-bold text-slate-900 mb-1.5">
               ورقة الطالب للتصحيح
             </h1>
-            <p className="text-sm text-slate-600 mb-5">
+            <p className="text-sm text-slate-600 mb-4">
               التقط صورة ورقة امتحان الطالب أو استوردها من الاستديو، ثم اضغط على تصحيح لمقارنتها بالسلم المحدد أعلاه ووضع العلامة المناسبة.
             </p>
+
+            {/* Student Roster (Paste or Import Excel/CSV) for 100% Accurate Name Matching */}
+            <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50/80 overflow-hidden">
+              <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white border-b border-slate-200/80">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Users className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span className="text-xs sm:text-sm font-bold text-slate-900">
+                    قائمة أسماء طلاب الصف
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums border ${
+                      studentRoster.length > 0
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {studentRoster.length > 0
+                      ? `${studentRoster.length} طالباً`
+                      : 'اختيارية'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => rosterFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    <span>استيراد Excel / CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsRosterExpanded((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                  >
+                    <span>
+                      {isRosterExpanded ? 'إخفاء القائمة' : 'لصق / تعديل القائمة'}
+                    </span>
+                    {isRosterExpanded ? (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {isRosterExpanded && (
+                <div className="p-3.5 sm:p-4 space-y-3">
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    الصق أسماء طلاب الصف (كل اسم رباعي في سطر) أو استوردها من ملف Excel/CSV ليطابق التطبيق اسم الطالب المكتوب بخط اليد مع القائمة بدقة 100% دون أي أخطاء إملائية.
+                  </p>
+                  <textarea
+                    dir="rtl"
+                    rows={4}
+                    value={rosterDraftText}
+                    onChange={(e) => setRosterDraftText(e.target.value)}
+                    placeholder={'مثال:\nعيسى ناصر عوير\nحمزة كير دوير\nمحمد أحمد العلي'}
+                    className="w-full p-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg text-slate-900 leading-relaxed focus:outline-none focus:border-emerald-700"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const saved = persistStudentRoster(
+                            parseStudentRosterText(rosterDraftText)
+                          );
+                          setBanner({
+                            type: 'success',
+                            text:
+                              saved.length > 0
+                                ? `تم حفظ قائمة الصف بنجاح (${saved.length} طالباً) للمطابقة التلقائية.`
+                                : 'تم تفريغ قائمة الطلاب. سيُقرأ اسم الطالب حرفاً بحرف من الورقة.',
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors"
+                      >
+                        <Save className="w-3.5 h-3.5 shrink-0" />
+                        <span>حفظ القائمة</span>
+                      </button>
+
+                      {studentRoster.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            persistStudentRoster([]);
+                            setBanner({
+                              type: 'success',
+                              text: 'تم مسح قائمة أسماء الطلاب.',
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-red-700 bg-white hover:bg-red-50 border border-red-200 rounded-lg transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>مسح القائمة</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <span className="text-[11px] text-slate-500">
+                      تُرسل القائمة تلقائياً عند قراءة الورقة أو تصحيحها.
+                    </span>
+                  </div>
+
+                  {studentRoster.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200 max-h-32 overflow-y-auto flex flex-wrap gap-1.5">
+                      {studentRoster.map((name) => (
+                        <span
+                          key={name}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-white border border-slate-200 text-slate-800 rounded-md"
+                        >
+                          <span>{name}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              persistStudentRoster(
+                                studentRoster.filter((n) => n !== name)
+                              )
+                            }
+                            aria-label={`حذف ${name}`}
+                            className="text-slate-400 hover:text-red-600"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 mb-5">
               <button
@@ -828,19 +1259,51 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setStudentPages((prev) =>
-                          prev.map((p, idx) =>
-                            idx === selectedPageIdx
-                              ? { ...p, rotation: (p.rotation + 90) % 360 }
-                              : p
-                          )
-                        )
-                      }
+                      onClick={async () => {
+                        const target = studentPages[selectedPageIdx];
+                        if (!target) return;
+                        try {
+                          const rotated = await cropAndProcessImage(
+                            target.dataUrl,
+                            { x: 0, y: 0, width: 1, height: 1 },
+                            90
+                          );
+                          setStudentPages((prev) =>
+                            prev.map((p, idx) =>
+                              idx === selectedPageIdx
+                                ? {
+                                    ...p,
+                                    dataUrl: rotated.dataUrl,
+                                    base64: rotated.base64,
+                                    mimeType: rotated.mimeType,
+                                    rotation: 0,
+                                  }
+                                : p
+                            )
+                          );
+                          setStudentOcrText('');
+                        } catch {
+                          // Ignore rotation error cleanly
+                        }
+                      }}
                       className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md"
                       aria-label="تدوير 90 درجة"
                     >
                       <RotateCw className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!currentPage) return;
+                        setCropSession({
+                          dataUrl: currentPage.dataUrl,
+                          replaceIndex: selectedPageIdx,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 rounded-md"
+                    >
+                      <Crop className="w-3.5 h-3.5" />
+                      <span>قص وتحديد</span>
                     </button>
                   </div>
 
@@ -850,7 +1313,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
                         setStudentPages((prev) => {
                           const next = prev.filter(
                             (_, i) => i !== selectedPageIdx
@@ -859,8 +1322,9 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
                             Math.max(0, Math.min(c, next.length - 1))
                           );
                           return next;
-                        })
-                      }
+                        });
+                        setStudentOcrText('');
+                      }}
                       className="p-1.5 text-slate-500 hover:text-red-700 rounded-md"
                       aria-label="حذف الصفحة"
                     >
@@ -916,22 +1380,126 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
               </div>
             )}
 
-            <div className="pt-4 border-t border-slate-200 flex justify-end">
+            {studentOcrText && (
+              <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs sm:text-sm font-bold text-emerald-950">
+                    النص المستخرج من خط الطالب (Gemini OCR)
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingFullOcr((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 hover:bg-emerald-50 rounded-md"
+                    >
+                      <PenLine className="w-3.5 h-3.5" />
+                      <span>
+                        {isEditingFullOcr
+                          ? 'عرض النص المنسق'
+                          : 'تعديل كلمة غير واضحة'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStudentOcrText('')}
+                      className="px-2 py-1 text-xs text-slate-500 hover:text-red-700"
+                    >
+                      مسح
+                    </button>
+                  </div>
+                </div>
+
+                {isEditingFullOcr ? (
+                  <textarea
+                    dir="rtl"
+                    rows={4}
+                    value={studentOcrText}
+                    onChange={(e) => setStudentOcrText(e.target.value)}
+                    className="w-full p-3 text-sm bg-white border border-emerald-300 rounded-lg text-slate-900 leading-relaxed focus:outline-none focus:border-emerald-700"
+                    placeholder="النص المستخرج من خط الطالب..."
+                  />
+                ) : (
+                  <div className="bg-white border border-emerald-100 rounded-lg divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                    {studentOcrText
+                      .split(/\r?\n/)
+                      .map((line) => line.trim())
+                      .filter(Boolean)
+                      .map((line, lineIdx) => (
+                        <div
+                          key={`ocr-line-${lineIdx}`}
+                          dir="rtl"
+                          className="bidi-rtl-block px-3.5 py-2 text-xs sm:text-sm text-slate-900 leading-relaxed flex items-start gap-2.5"
+                        >
+                          <span className="inline-flex items-center justify-center min-w-[22px] h-5 px-1.5 rounded bg-emerald-100 text-emerald-900 text-[11px] font-bold shrink-0 mt-0.5 tabular-nums">
+                            {lineIdx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <BidiText text={line} inline forceRtl />
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                <p className="text-[11px] text-emerald-900/80">
+                  يُعتمد هذا النص مع صورة الورقة عند التصحيح، دون حسم أي درجة بسبب رداءة الخط.
+                </p>
+              </div>
+            )}
+
+            <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleExtractStudentHandwriting()}
+                disabled={
+                  isExtractingStudentText || isGrading || studentPages.length === 0
+                }
+                className="inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed rounded-lg transition-colors"
+              >
+                {isExtractingStudentText ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>جارٍ استخراج النص من الورقة...</span>
+                  </>
+                ) : (
+                  <>
+                    <PenLine className="w-4 h-4" />
+                    <span>
+                      {studentOcrText
+                        ? 'إعادة استخراج النص من الصورة'
+                        : 'استخراج النص فقط (للمراجعة)'}
+                    </span>
+                  </>
+                )}
+              </button>
+
               <button
                 type="button"
                 onClick={() => void handleCompareAndGrade()}
-                disabled={isGrading || studentPages.length === 0}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-6 py-3 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed rounded-lg transition-colors"
+                disabled={
+                  isGrading ||
+                  isExtractingStudentText ||
+                  (studentPages.length === 0 && !studentOcrText.trim())
+                }
+                className="inline-flex items-center justify-center gap-2.5 px-6 py-3 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed rounded-lg transition-colors"
               >
                 {isGrading ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>جارٍ المقارنة مع السلم واستخراج العلامة...</span>
+                    <span>
+                      {studentOcrText.trim()
+                        ? 'جارٍ تصحيح الإجابات المستخرجة...'
+                        : 'جارٍ قراءة الورقة وتصحيحها...'}
+                    </span>
                   </>
                 ) : (
                   <>
                     <ScanSearch className="w-4 h-4" />
-                    <span>تصحيح الورقة حسب السلم المحفوظ</span>
+                    <span>
+                      {studentOcrText.trim()
+                        ? 'تصحيح النص المستخرج مقارنةً بالسلم (فوري)'
+                        : 'تصحيح الورقة فوراً (قراءة + مقارنة بالسلم)'}
+                    </span>
                   </>
                 )}
               </button>
@@ -983,30 +1551,64 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
             </div>
           )}
 
-          {studentPages.length > 0 && (
-            <div className="mb-5">
-              {!questionResults.some((q) => q.confidence === 'low') && (
-                <div className="flex justify-end mb-2">
+          {(studentPages.length > 0 || studentOcrText) && (
+            <div className="mb-5 space-y-2">
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                {studentOcrText && (
                   <button
                     type="button"
-                    onClick={() => setShowPaperPreviewInResult((v) => !v)}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-emerald-800 hover:underline"
+                    onClick={() => setShowFullOcrInResult((v) => !v)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-emerald-800 hover:underline"
                   >
                     <span>
-                      {showPaperPreviewInResult
-                        ? 'إخفاء صورة ورقة الطالب'
-                        : 'معاينة صورة ورقة الطالب للتدقيق'}
+                      {showFullOcrInResult
+                        ? 'إخفاء النص الكامل المقروء (OCR)'
+                        : 'عرض النص الكامل المقروء من خط الطالب'}
                     </span>
-                    {showPaperPreviewInResult ? (
+                    {showFullOcrInResult ? (
                       <ChevronUp className="w-3.5 h-3.5" />
                     ) : (
                       <ChevronDown className="w-3.5 h-3.5" />
                     )}
                   </button>
+                )}
+
+                {studentPages.length > 0 &&
+                  !questionResults.some((q) => q.confidence === 'low') && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPaperPreviewInResult((v) => !v)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-emerald-800 hover:underline"
+                    >
+                      <span>
+                        {showPaperPreviewInResult
+                          ? 'إخفاء صورة ورقة الطالب'
+                          : 'معاينة صورة ورقة الطالب للتدقيق'}
+                      </span>
+                      {showPaperPreviewInResult ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+              </div>
+
+              {showFullOcrInResult && studentOcrText && (
+                <div className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200 space-y-2">
+                  <div className="text-xs font-bold text-emerald-950">
+                    النص الكامل المستخرج من ورقة الطالب:
+                  </div>
+                  <div
+                    dir="rtl"
+                    className="bidi-rtl-block bg-white border border-emerald-100 rounded-lg p-3 text-xs sm:text-sm text-slate-900 leading-relaxed max-h-56 overflow-y-auto"
+                  >
+                    <BidiText text={studentOcrText} forceRtl />
+                  </div>
                 </div>
               )}
 
-              {showPaperPreviewInResult && (
+              {showPaperPreviewInResult && studentPages.length > 0 && (
                 <div className="p-3 rounded-xl bg-slate-100 border border-slate-200 space-y-2">
                   <div className="flex gap-3 overflow-x-auto">
                     {studentPages.map((sp, i) => (
@@ -1027,15 +1629,23 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 pb-5 border-b border-slate-200">
             <div className="sm:col-span-5">
               <label className="block text-xs font-medium text-slate-600 mb-1">
-                اسم الطالب الثلاثي <span className="text-red-600">*</span>
+                اسم الطالب الرباعي <span className="text-red-600">*</span>
               </label>
               <input
                 type="text"
+                list={studentRoster.length > 0 ? 'student-roster-options' : undefined}
                 value={studentName}
                 onChange={(e) => setStudentName(e.target.value)}
                 placeholder="أدخل اسم الطالب..."
                 className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
               />
+              {studentRoster.length > 0 && (
+                <datalist id="student-roster-options">
+                  {studentRoster.map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+                </datalist>
+              )}
             </div>
             <div className="sm:col-span-3">
               <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -1077,103 +1687,233 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
           </div>
 
           <div className="divide-y divide-slate-200">
-            {questionResults.map((qr, idx) => (
-              <div key={qr.questionId} className="py-4 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3
-                      dir="rtl"
-                      className="bidi-rtl-block text-sm sm:text-base font-semibold text-slate-900"
-                    >
-                      <BidiText text={qr.questionTitle} inline forceRtl />
-                    </h3>
-                    <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-1.5">
-                      <span>
-                        السؤال {idx + 1} · من {qr.maxMarks}
-                      </span>
-                      {typeof qr.lexicalMatchPercent === 'number' && (
-                        <span>· تطابق نصي: {qr.lexicalMatchPercent}%</span>
-                      )}
-                      <span>·</span>
-                      <span
-                        className={
-                          qr.confidence === 'low'
-                            ? 'text-amber-700 font-semibold inline-flex items-center gap-1'
-                            : ''
-                        }
+            {questionResults.map((qr, idx) => {
+              const rubricQ = selectedRubric?.questions.find(
+                (rq) => rq.id === qr.questionId
+              );
+              const isEditingThisQ = editingQuestionOcrId === qr.questionId;
+
+              return (
+                <div key={qr.questionId} className="py-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3
+                        dir="rtl"
+                        className="bidi-rtl-block text-sm sm:text-base font-semibold text-slate-900"
                       >
-                        {qr.confidence === 'low' && (
-                          <AlertTriangle className="w-3.5 h-3.5 inline shrink-0" />
+                        <BidiText text={qr.questionTitle} inline forceRtl />
+                      </h3>
+                      <div className="text-xs text-slate-500 mt-0.5 tabular-nums flex flex-wrap items-center gap-1.5">
+                        <span>
+                          السؤال {idx + 1} · من {qr.maxMarks}
+                        </span>
+                        {typeof qr.lexicalMatchPercent === 'number' && (
+                          <span>· تطابق نصي: {qr.lexicalMatchPercent}%</span>
                         )}
-                        {getConfidenceLabel(qr.confidence)}
-                      </span>
+                        <span>·</span>
+                        <span
+                          className={
+                            qr.confidence === 'low'
+                              ? 'text-amber-700 font-semibold inline-flex items-center gap-1'
+                              : ''
+                          }
+                        >
+                          {qr.confidence === 'low' && (
+                            <AlertTriangle className="w-3.5 h-3.5 inline shrink-0" />
+                          )}
+                          {getConfidenceLabel(qr.confidence)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateQuestionScore(qr.questionId, qr.score - 0.5)
+                        }
+                        className="w-8 h-9 flex items-center justify-center text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md"
+                      >
+                        -
+                      </button>
+                      <input
+                        type="number"
+                        min={0}
+                        max={qr.maxMarks}
+                        step={0.5}
+                        value={qr.score}
+                        onChange={(e) =>
+                          updateQuestionScore(
+                            qr.questionId,
+                            Number(e.target.value)
+                          )
+                        }
+                        className="w-16 h-9 px-2 text-center text-sm font-bold text-slate-900 bg-white border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-emerald-700"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateQuestionScore(qr.questionId, qr.score + 0.5)
+                        }
+                        className="w-8 h-9 flex items-center justify-center text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md"
+                      >
+                        +
+                      </button>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateQuestionScore(qr.questionId, qr.score - 0.5)
-                      }
-                      className="w-8 h-9 flex items-center justify-center text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md"
+                  {/* Side-by-Side Fair Comparison: Student OCR vs Rubric Model Answer */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                    <div
+                      dir="rtl"
+                      className={`bidi-rtl-block p-3 rounded-lg border space-y-1.5 leading-relaxed ${
+                        qr.confidence === 'low'
+                          ? 'bg-amber-50/70 border-amber-200'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
                     >
-                      -
-                    </button>
-                    <input
-                      type="number"
-                      min={0}
-                      max={qr.maxMarks}
-                      step={0.5}
-                      value={qr.score}
-                      onChange={(e) =>
-                        updateQuestionScore(
-                          qr.questionId,
-                          Number(e.target.value)
-                        )
-                      }
-                      className="w-16 h-9 px-2 text-center text-sm font-bold text-slate-900 bg-white border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-emerald-700"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateQuestionScore(qr.questionId, qr.score + 0.5)
-                      }
-                      className="w-8 h-9 flex items-center justify-center text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md"
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
-
-                {(qr.ocrTranscribedText ||
-                  qr.studentAnswerSummary ||
-                  qr.aiFeedback) && (
-                  <div
-                    dir="rtl"
-                    className="bidi-rtl-block p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-2 leading-relaxed"
-                  >
-                    {(qr.ocrTranscribedText || qr.studentAnswerSummary) && (
-                      <div className="text-slate-700 space-y-1">
-                        <strong className="text-slate-900 block">
-                          إجابة الطالب (OCR):
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-slate-900">
+                          إجابة الطالب المقروءة (خط اليد):
                         </strong>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingQuestionOcrId(
+                              isEditingThisQ ? null : qr.questionId
+                            )
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800 hover:underline shrink-0"
+                        >
+                          <PenLine className="w-3 h-3" />
+                          <span>
+                            {isEditingThisQ ? 'إغلاق التعديل' : 'توضيح كلمة'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {isEditingThisQ ? (
+                        <div className="space-y-2 pt-1">
+                          <textarea
+                            dir="rtl"
+                            rows={3}
+                            value={
+                              qr.ocrTranscribedText ?? qr.studentAnswerSummary
+                            }
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setQuestionResults((prev) =>
+                                prev.map((item) =>
+                                  item.questionId === qr.questionId
+                                    ? { ...item, ocrTranscribedText: nextVal }
+                                    : item
+                                )
+                              );
+                            }}
+                            className="w-full p-2 text-xs bg-white border border-emerald-300 rounded-md text-slate-900 focus:outline-none focus:border-emerald-700"
+                            placeholder="اكتب القراءة الصحيحة لإجابة الطالب هنا..."
+                          />
+                          <button
+                            type="button"
+                            disabled={isRegradingText}
+                            onClick={() =>
+                              void handleRegradeFromClarifiedText()
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-md"
+                          >
+                            {isRegradingText ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3 h-3" />
+                            )}
+                            <span>إعادة مقارنة العلامة بالسلم</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="text-slate-800">
+                          <BidiText
+                            text={
+                              qr.ocrTranscribedText ||
+                              qr.studentAnswerSummary ||
+                              'لم يتم رصد إجابة لهذا السؤال.'
+                            }
+                            forceRtl
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div
+                      dir="rtl"
+                      className="bidi-rtl-block p-3 rounded-lg bg-emerald-50/50 border border-emerald-200/80 space-y-1.5 leading-relaxed"
+                    >
+                      <strong className="text-emerald-950 block">
+                        الإجابة المعتمدة في السلم:
+                      </strong>
+                      <div className="text-slate-800">
                         <BidiText
-                          text={qr.ocrTranscribedText || qr.studentAnswerSummary}
+                          text={
+                            rubricQ?.modelAnswer?.trim() ||
+                            'تُقيّم الفكرة الصحيحة وفق السؤال وضوابط المادة.'
+                          }
                           forceRtl
                         />
                       </div>
-                    )}
-                    {qr.aiFeedback && (
-                      <p className="text-slate-600">
-                        <strong className="text-slate-800">سبب العلامة: </strong>
-                        <BidiText text={qr.aiFeedback} inline forceRtl />
-                      </p>
-                    )}
+                      {rubricQ?.gradingNotes?.trim() && (
+                        <div className="text-[11px] text-emerald-900/85 pt-1 border-t border-emerald-200/60">
+                          ضوابط التوزيع:{' '}
+                          <BidiText
+                            text={rubricQ.gradingNotes}
+                            inline
+                            forceRtl
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
-            ))}
+
+                  {(qr.aiFeedback ||
+                    (qr.matchedKeywords && qr.matchedKeywords.length > 0) ||
+                    (qr.missingKeywords && qr.missingKeywords.length > 0)) && (
+                    <div
+                      dir="rtl"
+                      className="bidi-rtl-block px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1.5 leading-relaxed"
+                    >
+                      {qr.aiFeedback && (
+                        <p className="text-slate-700">
+                          <strong className="text-slate-900">
+                            تعليل العلامة:{' '}
+                          </strong>
+                          <BidiText text={qr.aiFeedback} inline forceRtl />
+                        </p>
+                      )}
+                      {((qr.matchedKeywords && qr.matchedKeywords.length > 0) ||
+                        (qr.missingKeywords &&
+                          qr.missingKeywords.length > 0)) && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                          {qr.matchedKeywords?.slice(0, 5).map((kw) => (
+                            <span
+                              key={`m-${kw}`}
+                              className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200"
+                            >
+                              ✓ {kw}
+                            </span>
+                          ))}
+                          {qr.missingKeywords?.slice(0, 4).map((kw) => (
+                            <span
+                              key={`x-${kw}`}
+                              className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200"
+                            >
+                              ناقص: {kw}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           <div className="pt-4 border-t border-slate-200 space-y-4">
@@ -1238,6 +1978,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
       <CameraModal
         isOpen={isCameraOpen}
         onClose={() => setIsCameraOpen(false)}
+        title="تصوير ورقة الطالب وتحديد الإجابات"
         onCapture={(captured) => {
           setIsCameraOpen(false);
           const newPage: ExamPageImage = {
@@ -1252,6 +1993,48 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
             setSelectedPageIdx(next.length - 1);
             return next;
           });
+          setStudentOcrText('');
+        }}
+      />
+
+      {/* Crop & Focus Modal for Imported / Existing Student Paper */}
+      <ImageCropModal
+        isOpen={cropSession !== null}
+        sourceDataUrl={cropSession?.dataUrl || null}
+        title="تحديد إجابات الطالب في الورقة"
+        onClose={() => setCropSession(null)}
+        onConfirm={(cropped) => {
+          const replaceIdx = cropSession?.replaceIndex;
+          setCropSession(null);
+          if (typeof replaceIdx === 'number') {
+            setStudentPages((prev) =>
+              prev.map((p, idx) =>
+                idx === replaceIdx
+                  ? {
+                      ...p,
+                      dataUrl: cropped.dataUrl,
+                      mimeType: cropped.mimeType,
+                      base64: cropped.base64,
+                      rotation: 0,
+                    }
+                  : p
+              )
+            );
+          } else {
+            const newPage: ExamPageImage = {
+              id: `spage-${Date.now()}`,
+              dataUrl: cropped.dataUrl,
+              mimeType: cropped.mimeType,
+              base64: cropped.base64,
+              rotation: 0,
+            };
+            setStudentPages((prev) => {
+              const next = [...prev, newPage];
+              setSelectedPageIdx(next.length - 1);
+              return next;
+            });
+          }
+          setStudentOcrText('');
         }}
       />
     </div>

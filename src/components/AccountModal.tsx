@@ -89,7 +89,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
       aria-modal="true"
       aria-label="حسابي - بيانات المدرس"
     >
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden shadow-xl">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden shadow-xl">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <h2 className="font-display text-lg font-bold text-slate-900">
             حسابي — بيانات المدرس
@@ -104,7 +104,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="p-5 overflow-y-auto space-y-4">
+        <form onSubmit={handleSave} className="p-5 pb-36 sm:pb-6 overflow-y-auto space-y-4">
           {status && (
             <div
               className={`p-3 rounded-lg border text-xs flex items-center gap-2 ${

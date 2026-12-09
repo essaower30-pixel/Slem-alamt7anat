@@ -11,9 +11,18 @@
   body {
     font-family: var(--font-sans);
     direction: rtl;
-    overflow-x: hidden;
+    overflow-x: clip;
     max-width: 100%;
     overscroll-behavior-x: none;
+    scroll-padding-top: 84px;
+    scroll-padding-bottom: 52vh;
+  }
+
+  input,
+  textarea,
+  select {
+    scroll-margin-top: 84px;
+    scroll-margin-bottom: 52vh;
   }
 
   h1, h2, h3, .font-display {

@@ -968,10 +968,18 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
     if (!onSaveAsRubric || paragraphs.length === 0) return;
     const assembledQuestions: RubricQuestion[] = [];
     paragraphs.forEach((p, secIdx) => {
-      p.questions
-        .filter((q) => q.question_text.trim().length > 0)
-        .forEach((q, qIdx) => {
-          const cleanTitle = q.question_text.trim();
+      const meaningfulQs = p.questions.filter(
+        (q) =>
+          q.question_text.trim().length > 0 ||
+          (q.model_answer || '').trim().length > 0
+      );
+
+      if (meaningfulQs.length > 0) {
+        meaningfulQs.forEach((q, qIdx) => {
+          const cleanTitle =
+            q.question_text.trim() ||
+            p.title?.trim() ||
+            `السؤال ${assembledQuestions.length + 1}`;
           const qBook = (q.bookName || p.bookName || '').trim();
           assembledQuestions.push({
             id: `q-a4-${Date.now()}-${secIdx}-${qIdx}`,
@@ -994,12 +1002,28 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
               : {}),
           });
         });
+      } else if (p.extracted_text.trim().length > 0) {
+        const qBook = (p.bookName || '').trim();
+        const fallbackMarks = Math.max(0.5, Number(p.questions[0]?.marks) || 5);
+        assembledQuestions.push({
+          id: `q-a4-${Date.now()}-${secIdx}-0`,
+          order: assembledQuestions.length + 1,
+          title: p.title?.trim() || `أسئلة الفقرة ${p.paragraph_id}`,
+          category: 'essay',
+          maxMarks: fallbackMarks,
+          modelAnswer: p.extracted_text.trim(),
+          gradingNotes: `من نص الفقرة: ${p.title || p.paragraph_id}`,
+          ...(qBook ? { bookName: qBook } : {}),
+          ...(p.title?.trim() ? { passageTitle: p.title.trim() } : {}),
+          passageText: p.extracted_text.trim(),
+        });
+      }
     });
 
     if (assembledQuestions.length === 0) {
       setStatus({
         type: 'error',
-        text: 'يرجى كتابة سؤال واحد على الأقل قبل حفظ السلم.',
+        text: 'يرجى كتابة نص سؤال واحد أو إجابة نموذجية واحدة على الأقل قبل حفظ السلم.',
       });
       return;
     }
@@ -1135,6 +1159,75 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
         />
       ) : (
         <>
+          {/* Top Saved Rubrics & Quick Save Strip */}
+          <section className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+              <span className="text-xs font-bold text-emerald-950 shrink-0">
+                السلالم المحفوظة ({customOnlyRubrics.length}):
+              </span>
+              {customOnlyRubrics.length > 0 ? (
+                <select
+                  value={editingRubricId || ''}
+                  onChange={(e) => {
+                    const found = customOnlyRubrics.find(
+                      (r) => r.id === e.target.value
+                    );
+                    if (found) loadRubricIntoEditor(found);
+                  }}
+                  aria-label="السلالم المحفوظة"
+                  className="flex-1 min-w-[180px] max-w-md px-2.5 py-1.5 text-xs font-semibold bg-white border border-emerald-300 rounded-lg text-slate-900 focus:outline-none focus:border-emerald-700"
+                >
+                  {!editingRubricId && (
+                    <option value="">سلم جديد (غير محفوظ بعد)</option>
+                  )}
+                  {customOnlyRubrics.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.title} ({r.questions.length} أسئلة · {r.totalMarks} علامة)
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs text-emerald-900/85">
+                  أدخل الأسئلة والدرجات ثم اضغط «حفظ وإضافة للتصحيح» ليظهر السلم تلقائياً في صفحة التصحيح.
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onSaveAsRubric && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveRubricToStore(false)}
+                    disabled={isSavingRubric}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-lg transition-colors"
+                  >
+                    <Save className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {isSavingRubric ? 'جارٍ الحفظ...' : 'حفظ وإضافة للتصحيح'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveRubricToStore(true)}
+                    disabled={isSavingRubric}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-900 bg-white hover:bg-emerald-50 border border-emerald-300 rounded-lg transition-colors"
+                  >
+                    <span>حفظ فقط</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={handleStartNewRubric}
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors"
+              >
+                <FilePlus2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span>+ جديد</span>
+              </button>
+            </div>
+          </section>
+
           {/* Header Metadata + Multi-Book Inputs + Capture Controls */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-7 space-y-5">
             <div>

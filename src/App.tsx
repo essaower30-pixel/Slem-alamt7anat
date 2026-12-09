@@ -22,6 +22,7 @@ import {
 import { ResultsLedger } from './components/ResultsLedger';
 import { ArchitectureBlueprint } from './components/ArchitectureBlueprint';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { useMobileKeyboardVisibility } from './hooks/useMobileKeyboardVisibility';
 import { exportResultsToExcel } from './utils/excelExport';
 import {
   deleteResultFromFirestore,
@@ -40,10 +41,15 @@ import {
 import {
   enqueueOfflineMutation,
   flushOfflineQueue,
+  getDeletedResultIds,
+  getDeletedRubricIds,
   loadLocalSnapshot,
+  markResultDeleted,
+  markRubricDeleted,
   persistLocalProfile,
   persistLocalResults,
   persistLocalRubrics,
+  unmarkRubricDeleted,
   upsertLocalResultList,
   upsertLocalRubricList,
 } from './utils/offlineStore';
@@ -59,6 +65,28 @@ function mergeById<T extends { id: string }>(primary: T[], secondary: T[]): T[] 
   const map = new Map<string, T>();
   for (const item of secondary) map.set(item.id, item);
   for (const item of primary) map.set(item.id, item);
+  return Array.from(map.values());
+}
+
+function mergeNewestById<T extends { id: string; updatedAt?: string; createdAt?: string }>(
+  ...lists: T[][]
+): T[] {
+  const map = new Map<string, T>();
+  for (const list of lists) {
+    for (const item of list) {
+      if (!item || !item.id) continue;
+      const existing = map.get(item.id);
+      if (!existing) {
+        map.set(item.id, item);
+        continue;
+      }
+      const nextTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+      const prevTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+      if (nextTs >= prevTs) {
+        map.set(item.id, item);
+      }
+    }
+  }
   return Array.from(map.values());
 }
 
@@ -148,6 +176,7 @@ export default function App() {
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [justSyncedCount, setJustSyncedCount] = useState(0);
+  const isTypingField = useMobileKeyboardVisibility();
 
   const syncWithBackendAndFirestore = useCallback(
     async (session: TeacherSession, showNotification = false) => {
@@ -156,8 +185,19 @@ export default function App() {
       }
       setIsSyncing(true);
       try {
-        // 1. Flush offline server queue
-        const { syncedCount, remainingQueue } = await flushOfflineQueue();
+        // 1. Flush offline server queue & read local snapshot / tombstones
+        const [{ syncedCount, remainingQueue }, localSnapshot, deletedRubricIds, deletedResultIds] =
+          await Promise.all([
+            flushOfflineQueue(),
+            loadLocalSnapshot({
+              teacherName: session.fullName,
+              schoolName: session.schoolName,
+              governorate: session.governorate || 'دمشق',
+              defaultSubject: session.subject,
+            }),
+            getDeletedRubricIds(),
+            getDeletedResultIds(),
+          ]);
         setPendingSyncCount(remainingQueue.length);
 
         // 2. Fetch from Firestore (owner-scoped) if Firebase Auth user is active
@@ -179,7 +219,7 @@ export default function App() {
           await persistLocalProfile(mergedProfile);
         }
 
-        // 3. Also reconcile with local Express endpoints seamlessly
+        // 3. Reconcile with Express store without ever wiping local saved rubrics
         const [rubricsRes, resultsRes] = await Promise.all([
           fetch('/api/rubrics').catch(() => null),
           fetch('/api/results').catch(() => null),
@@ -194,30 +234,65 @@ export default function App() {
             ? ((await resultsRes.json()).results as StudentExamResult[]) || []
             : [];
 
-        if (remainingQueue.every((m) => m.type !== 'save_rubric')) {
-          const mergedRubrics = filterTeacherRubrics(
-            mergeById(fsRubrics, apiRubrics),
-            session.subject
-          );
-          setRubrics(mergedRubrics);
-          await persistLocalRubrics(mergedRubrics);
-          setActiveRubricId((prev) =>
-            mergedRubrics.some((r) => r.id === prev)
-              ? prev
-              : mergedRubrics[0]?.id || ''
-          );
+        const pendingRubricSaves = remainingQueue
+          .filter((m): m is Extract<typeof m, { type: 'save_rubric' }> => m.type === 'save_rubric')
+          .map((m) => m.payload);
+        const pendingRubricDeletes = new Set(
+          remainingQueue
+            .filter((m): m is Extract<typeof m, { type: 'delete_rubric' }> => m.type === 'delete_rubric')
+            .map((m) => m.payload.id)
+        );
+
+        const mergedRubrics = filterTeacherRubrics(
+          mergeNewestById(
+            pendingRubricSaves,
+            fsRubrics,
+            apiRubrics,
+            localSnapshot.rubrics
+          ),
+          session.subject
+        ).filter(
+          (r) => !deletedRubricIds.has(r.id) && !pendingRubricDeletes.has(r.id)
+        );
+
+        setRubrics(mergedRubrics);
+        await persistLocalRubrics(mergedRubrics);
+        setActiveRubricId((prev) =>
+          mergedRubrics.some((r) => r.id === prev)
+            ? prev
+            : mergedRubrics[0]?.id || ''
+        );
+
+        // Self-heal server store if any locally-saved rubric disappeared after container restart
+        const apiIds = new Set(apiRubrics.map((r) => r.id));
+        for (const r of mergedRubrics) {
+          if (!apiIds.has(r.id)) {
+            void fetch('/api/rubrics', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ rubric: r }),
+            }).catch(() => {});
+          }
         }
 
-        if (
-          (fsResults.length > 0 || apiResults.length > 0) &&
-          remainingQueue.every(
-            (m) => m.type !== 'save_result' && m.type !== 'delete_result'
-          )
-        ) {
-          const mergedResults = mergeById(fsResults, apiResults);
-          setResults(mergedResults);
-          await persistLocalResults(mergedResults);
-        }
+        const pendingResultDeletes = new Set(
+          remainingQueue
+            .filter((m): m is Extract<typeof m, { type: 'delete_result' }> => m.type === 'delete_result')
+            .map((m) => m.payload.id)
+        );
+        const pendingResultSaves = remainingQueue
+          .filter((m): m is Extract<typeof m, { type: 'save_result' }> => m.type === 'save_result')
+          .map((m) => m.payload);
+
+        const mergedResults = mergeById(
+          pendingResultSaves,
+          mergeById(mergeById(fsResults, apiResults), localSnapshot.results)
+        ).filter(
+          (r) => !deletedResultIds.has(r.id) && !pendingResultDeletes.has(r.id)
+        );
+
+        setResults(mergedResults);
+        await persistLocalResults(mergedResults);
 
         if (showNotification && syncedCount > 0) {
           setJustSyncedCount(syncedCount);
@@ -378,6 +453,7 @@ export default function App() {
       subject: teacherSession.subject,
     };
 
+    await unmarkRubricDeleted(enforcedRubric.id);
     const nextLocal = upsertLocalRubricList(rubrics, enforcedRubric);
     setRubrics(nextLocal);
     setActiveRubricId(enforcedRubric.id);
@@ -408,10 +484,11 @@ export default function App() {
       if (!res.ok) throw new Error('offline-fallback');
       const data = await res.json();
       if (Array.isArray(data.rubrics)) {
+        const deletedIds = await getDeletedRubricIds();
         const filtered = filterTeacherRubrics(
-          data.rubrics,
+          mergeNewestById(nextLocal, data.rubrics as Rubric[]),
           teacherSession.subject
-        );
+        ).filter((r) => !deletedIds.has(r.id));
         setRubrics(filtered);
         await persistLocalRubrics(filtered);
       }
@@ -429,6 +506,7 @@ export default function App() {
 
   const handleDeleteRubric = async (id: string) => {
     if (!teacherSession) return;
+    await markRubricDeleted(id);
     const nextLocal = rubrics.filter((r) => r.id !== id);
     setRubrics(nextLocal);
     if (activeRubricId === id) {
@@ -454,10 +532,11 @@ export default function App() {
       if (!res.ok) throw new Error('offline-fallback');
       const data = await res.json();
       if (Array.isArray(data.rubrics)) {
+        const deletedIds = await getDeletedRubricIds();
         const filtered = filterTeacherRubrics(
-          data.rubrics,
+          mergeNewestById(nextLocal, data.rubrics as Rubric[]),
           teacherSession.subject
-        );
+        ).filter((r) => !deletedIds.has(r.id));
         setRubrics(filtered);
         await persistLocalRubrics(filtered);
         setActiveRubricId((prev) =>
@@ -514,6 +593,7 @@ export default function App() {
 
   const handleDeleteResult = async (id: string) => {
     if (!teacherSession) return;
+    await markResultDeleted(id);
     const nextLocal = results.filter((r) => r.id !== id);
     setResults(nextLocal);
     await persistLocalResults(nextLocal);
@@ -621,7 +701,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen w-full overflow-x-hidden flex flex-col bg-slate-50 text-slate-900">
+    <div className="min-h-dvh w-full overflow-x-clip flex flex-col bg-slate-50 text-slate-900">
       <Header
         activeView={activeView}
         onNavigate={(view) => {
@@ -633,9 +713,10 @@ export default function App() {
         teacherName={teacherSession.fullName}
         lockedSubject={teacherSession.subject}
         onLogout={handleLogout}
+        isTypingField={isTypingField}
       />
 
-      <main className="flex-1 w-full pb-20">
+      <main className={`flex-1 w-full ${isTypingField ? 'pb-[55vh] lg:pb-24' : 'pb-24'}`}>
         {isLoading ? (
           <div className="max-w-7xl mx-auto px-4 py-16 flex items-center justify-center gap-3 text-slate-600 text-sm">
             <Loader2 className="w-5 h-5 animate-spin text-emerald-700" />
@@ -649,6 +730,7 @@ export default function App() {
                 rubrics={rubrics}
                 activeRubricId={activeRubricId}
                 lockedSubject={teacherSession.subject}
+                schoolName={profile.schoolName}
                 onSelectRubric={setActiveRubricId}
                 editingResult={editingResult}
                 onCancelEdit={() => setEditingResult(null)}
@@ -757,6 +839,7 @@ export default function App() {
         onExportExcel={handleQuickExport}
         onOpenGuide={() => setIsGuideOpen(true)}
         onOpenAccount={() => setIsAccountOpen(true)}
+        hiddenWhileTyping={isTypingField}
       />
 
       <TeacherGuideModal

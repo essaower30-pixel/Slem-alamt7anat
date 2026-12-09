@@ -167,7 +167,7 @@ export const RubricShareModal: React.FC<RubricShareModalProps> = ({
       aria-modal="true"
       aria-label="مشاركة سلم التصحيح عبر واتساب"
     >
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
+      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden shadow-xl">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <h2 className="font-display text-lg font-bold text-slate-900">
             مشاركة سلم التصحيح (واتساب العادي والأعمال)
@@ -182,7 +182,7 @@ export const RubricShareModal: React.FC<RubricShareModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto space-y-5">
+        <div className="p-5 pb-20 sm:pb-5 overflow-y-auto space-y-5">
           {feedback && (
             <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
               {feedback}

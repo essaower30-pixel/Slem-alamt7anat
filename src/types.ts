@@ -70,6 +70,7 @@ export interface StudentExamResult {
   teacherNotes: string;
   gradedAt: string;
   paperThumbnail?: string;
+  fullOcrText?: string;
 }
 
 export interface ExamPageImage {
@@ -85,6 +86,7 @@ export interface AiGradePaperResponse {
   examNumber: string;
   section: string;
   generalNotes: string;
+  fullOcrText?: string;
   questions: Array<{
     questionId: string;
     score: number;

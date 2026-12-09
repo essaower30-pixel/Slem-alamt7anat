@@ -9,6 +9,8 @@ const KEYS = {
   results: 'results',
   profile: 'profile',
   queue: 'sync_queue',
+  deletedRubrics: 'deleted_rubrics',
+  deletedResults: 'deleted_results',
 } as const;
 
 export type OfflineMutation =
@@ -65,28 +67,36 @@ function openDb(): Promise<IDBDatabase | null> {
 }
 
 async function idbGet<T>(key: string): Promise<T | null> {
+  let idbVal: T | null = null;
   const db = await openDb();
   if (db) {
     try {
-      const val = await new Promise<T | null>((resolve) => {
+      idbVal = await new Promise<T | null>((resolve) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const store = tx.objectStore(STORE_NAME);
         const req = store.get(key);
         req.onsuccess = () => resolve((req.result as T) ?? null);
         req.onerror = () => resolve(null);
       });
-      if (val !== null) return val;
     } catch {
-      // Fallback below
+      idbVal = null;
     }
   }
 
+  let lsVal: T | null = null;
   try {
     const raw = localStorage.getItem(`sullam_ls_${key}`);
-    return raw ? (JSON.parse(raw) as T) : null;
+    lsVal = raw ? (JSON.parse(raw) as T) : null;
   } catch {
-    return null;
+    lsVal = null;
   }
+
+  if (Array.isArray(idbVal)) {
+    if (idbVal.length > 0) return idbVal;
+    if (Array.isArray(lsVal) && lsVal.length > 0) return lsVal;
+    return idbVal;
+  }
+  return idbVal ?? lsVal;
 }
 
 async function idbSet<T>(key: string, value: T): Promise<void> {
@@ -100,9 +110,8 @@ async function idbSet<T>(key: string, value: T): Promise<void> {
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
       });
-      return;
     } catch {
-      // Fallback below
+      // Ignore IDB failure and continue to localStorage backup
     }
   }
 
@@ -158,6 +167,35 @@ export async function persistLocalProfile(
 export async function getOfflineQueue(): Promise<OfflineMutation[]> {
   const q = await idbGet<OfflineMutation[]>(KEYS.queue);
   return Array.isArray(q) ? q : [];
+}
+
+export async function getDeletedRubricIds(): Promise<Set<string>> {
+  const list = await idbGet<string[]>(KEYS.deletedRubrics);
+  return new Set(Array.isArray(list) ? list : []);
+}
+
+export async function markRubricDeleted(id: string): Promise<void> {
+  const set = await getDeletedRubricIds();
+  set.add(id);
+  await idbSet(KEYS.deletedRubrics, Array.from(set).slice(-200));
+}
+
+export async function unmarkRubricDeleted(id: string): Promise<void> {
+  const set = await getDeletedRubricIds();
+  if (set.delete(id)) {
+    await idbSet(KEYS.deletedRubrics, Array.from(set));
+  }
+}
+
+export async function getDeletedResultIds(): Promise<Set<string>> {
+  const list = await idbGet<string[]>(KEYS.deletedResults);
+  return new Set(Array.isArray(list) ? list : []);
+}
+
+export async function markResultDeleted(id: string): Promise<void> {
+  const set = await getDeletedResultIds();
+  set.add(id);
+  await idbSet(KEYS.deletedResults, Array.from(set).slice(-300));
 }
 
 export async function enqueueOfflineMutation(

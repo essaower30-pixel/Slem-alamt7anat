@@ -6,6 +6,7 @@ interface BottomToolbarProps {
   onExportExcel: () => void;
   onOpenGuide: () => void;
   onOpenAccount: () => void;
+  hiddenWhileTyping?: boolean;
 }
 
 export const BottomToolbar: React.FC<BottomToolbarProps> = ({
@@ -13,11 +14,16 @@ export const BottomToolbar: React.FC<BottomToolbarProps> = ({
   onExportExcel,
   onOpenGuide,
   onOpenAccount,
+  hiddenWhileTyping = false,
 }) => {
   return (
     <nav
       aria-label="شريط الأدوات السفلي"
-      className="fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 backdrop-blur-sm border-t border-slate-200"
+      className={`fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 backdrop-blur-sm border-t border-slate-200 transition-transform duration-150 ${
+        hiddenWhileTyping
+          ? 'translate-y-full opacity-0 pointer-events-none lg:translate-y-0 lg:opacity-100 lg:pointer-events-auto'
+          : 'translate-y-0 opacity-100'
+      }`}
     >
       <div className="max-w-5xl mx-auto h-full px-3 sm:px-6 grid grid-cols-3 gap-2 items-center">
         <button

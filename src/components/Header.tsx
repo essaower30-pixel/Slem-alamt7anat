@@ -12,6 +12,7 @@ interface HeaderProps {
   teacherName?: string;
   lockedSubject?: string;
   onLogout?: () => void;
+  isTypingField?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -21,6 +22,7 @@ export const Header: React.FC<HeaderProps> = ({
   teacherName,
   lockedSubject,
   onLogout,
+  isTypingField = false,
 }) => {
   const isOnline = useOnlineStatus();
 
@@ -32,7 +34,11 @@ export const Header: React.FC<HeaderProps> = ({
   ];
 
   return (
-    <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200">
+    <header
+      className={`${
+        isTypingField ? 'relative lg:sticky lg:top-0' : 'sticky top-0'
+      } z-30 bg-white/95 backdrop-blur-sm border-b border-slate-200`}
+    >
       {/* Slim Teacher Session Strip */}
       <div className="border-b px-3 sm:px-6 py-1.5 text-[11px] sm:text-xs bg-emerald-50/80 border-emerald-200/80 text-emerald-950">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">

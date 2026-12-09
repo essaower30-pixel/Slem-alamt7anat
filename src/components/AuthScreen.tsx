@@ -19,6 +19,7 @@ import {
   type TeacherSession,
 } from '../utils/firebaseService';
 import { useOnlineStatus } from './OfflineIndicator';
+import { useMobileKeyboardVisibility } from '../hooks/useMobileKeyboardVisibility';
 import appIconImg from '../assets/images/app_icon_sullam_1795898376129.jpg';
 
 interface AuthScreenProps {
@@ -27,6 +28,7 @@ interface AuthScreenProps {
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const isOnline = useOnlineStatus();
+  const isTypingField = useMobileKeyboardVisibility();
   const [tab, setTab] = useState<'login' | 'register'>('login');
 
   // Shared & Register fields
@@ -73,7 +75,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   return (
     <div
       dir="rtl"
-      className="min-h-screen w-full bg-slate-50 flex flex-col justify-between"
+      className="min-h-dvh w-full bg-slate-50 flex flex-col justify-between"
     >
       {/* Top Connectivity Status Strip */}
       <div className="bg-white border-b border-slate-200 px-4 py-2">
@@ -95,7 +97,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
         </div>
       </div>
 
-      <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+      <main className={`flex-1 flex items-center justify-center p-4 sm:p-6 ${isTypingField ? 'pb-[45vh] sm:pb-6' : ''}`}>
         <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
           {/* Green Brand Header */}
           <div className="bg-emerald-700 text-white px-5 sm:px-6 py-4 sm:py-5 flex items-center gap-3.5">

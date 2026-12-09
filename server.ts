@@ -114,8 +114,8 @@ const IMAGE_OCR_SYSTEM_INSTRUCTION = [
 
 const OCR_MODEL_CHAIN = [
   'gemini-2.5-flash',
-  'gemini-3.1-flash-lite',
   'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
 ] as const;
 
 const GRADING_MODEL_CHAIN = [
@@ -127,6 +127,24 @@ const GRADING_MODEL_CHAIN = [
 // Track temporarily rate-limited or unsupported models to avoid repeated 429/404 hits
 const modelCooldownUntil = new Map<string, number>();
 
+const MODEL_ATTEMPT_TIMEOUT_MS = 22_000;
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, model: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`DEADLINE_EXCEEDED: [${model}] exceeded ${ms}ms`));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function generateContentWithRetry(
   ai: GoogleGenAI,
   params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
@@ -137,12 +155,12 @@ async function generateContentWithRetry(
     (m) => (modelCooldownUntil.get(m) || 0) <= now
   );
   const candidates =
-    orderedModels.length > 0 ? orderedModels : [modelOrder[modelOrder.length - 1] || 'gemini-2.5-flash'];
+    orderedModels.length > 0 ? orderedModels : [modelOrder[0] || 'gemini-2.5-flash'];
 
   const attempts: Array<{ model: string; delayMs: number }> = candidates.map(
     (model, idx) => ({
       model,
-      delayMs: idx === 0 ? 0 : 120,
+      delayMs: idx === 0 ? 0 : 80,
     })
   );
 
@@ -153,23 +171,40 @@ async function generateContentWithRetry(
       await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
     }
     try {
-      // thinkingLevel is only valid on Gemini 4 series; temperature must not be passed to gemini-4-*
       let nextConfig = params.config;
       if (nextConfig) {
-        if (attempt.model.startsWith('gemini-4-')) {
+        if (attempt.model === 'gemini-2.5-flash') {
+          nextConfig = {
+            ...nextConfig,
+            thinkingConfig: { thinkingBudget: 0 },
+          };
+        } else if (attempt.model.startsWith('gemini-4-')) {
           const { temperature: _omitTemp, ...rest } = nextConfig;
-          nextConfig = rest;
+          nextConfig = {
+            ...rest,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          };
+        } else if (attempt.model === 'gemini-3.1-flash-lite') {
+          const { temperature: _omitTemp, ...rest } = nextConfig;
+          nextConfig = {
+            ...rest,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          };
         } else if (nextConfig.thinkingConfig) {
           const { thinkingConfig: _omitThinking, ...rest } = nextConfig;
           nextConfig = rest;
         }
       }
 
-      const res = await ai.models.generateContent({
-        model: attempt.model,
-        ...params,
-        config: nextConfig,
-      });
+      const res = await withTimeout(
+        ai.models.generateContent({
+          model: attempt.model,
+          ...params,
+          config: nextConfig,
+        }),
+        MODEL_ATTEMPT_TIMEOUT_MS,
+        attempt.model
+      );
 
       const txt = (res.text ?? '').trim();
       if (!txt || txt === '{}') {
@@ -277,7 +312,7 @@ function formatGeminiError(err: unknown): { status: number; message: string; det
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '60mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -452,10 +487,6 @@ async function startServer() {
   app.delete('/api/rubrics/:id', (req, res) => {
     const { id } = req.params;
     const store = ensureStore();
-    if (store.rubrics.length <= 1) {
-      res.status(400).json({ error: 'يجب الإبقاء على سلم تصحيح واحد على الأقل.' });
-      return;
-    }
     store.rubrics = store.rubrics.filter((r) => r.id !== id);
     writeStore(store);
     res.json({ rubrics: store.rubrics });
@@ -521,19 +552,50 @@ async function startServer() {
     res.json({ profile: updated });
   });
 
-  // AI Exam Paper Grading Endpoint
+  // High-Accuracy Single-Pass AI Exam Paper Grading Endpoint (gemini-2.5-pro + high resolution + concise JSON)
+  const EXACT_STUDENT_ROSTER_RULE =
+    'طابق اسم الطالب المكتوب بخط اليد في الورقة مع أقرب اسم مطابق له من قائمة الطلاب المرفقة لضمان كتابة الاسم الرباعي بدقة 100% دون أي أخطاء إملائية، وإذا لم يتم إرفاق قائمة فاقرأ الاسم حرفاً بحرف بعناية فائقة دون تخمين.';
+
+  const buildStudentRosterInstruction = (studentRoster?: unknown): string => {
+    const normalized = Array.isArray(studentRoster)
+      ? Array.from(
+          new Set(
+            studentRoster
+              .map((name) => String(name || '').trim().replace(/\s+/g, ' '))
+              .filter((name) => name.length >= 2)
+          )
+        ).slice(0, 300)
+      : [];
+
+    if (normalized.length === 0) {
+      return EXACT_STUDENT_ROSTER_RULE;
+    }
+
+    return [
+      EXACT_STUDENT_ROSTER_RULE,
+      `قائمة أسماء طلاب الصف المعتمدة (${normalized.length} طالباً):`,
+      ...normalized.map((name, idx) => `${idx + 1}. ${name}`),
+    ].join('\n');
+  };
+
   app.post('/api/grade-paper', async (req, res) => {
     try {
       const rubric = req.body?.rubric as Rubric | undefined;
       const images = req.body?.images as Array<{ mimeType: string; base64: string }> | undefined;
       const rubricImages = req.body?.rubricImages as Array<{ mimeType: string; base64: string }> | undefined;
+      const verifiedOcrText =
+        typeof req.body?.verifiedOcrText === 'string' ? req.body.verifiedOcrText.trim() : '';
+      const schoolName =
+        typeof req.body?.schoolName === 'string' ? req.body.schoolName.trim() : '';
+      const studentRoster = req.body?.studentRoster;
 
       if (!rubric || !Array.isArray(rubric.questions) || rubric.questions.length === 0) {
         res.status(400).json({ error: 'يرجى تحديد سلم تصحيح يحتوي على أسئلة أولاً.' });
         return;
       }
-      if (!Array.isArray(images) || images.length === 0) {
-        res.status(400).json({ error: 'يرجى تصوير أو رفع صورة واحدة على الأقل لورقة الطالب.' });
+      const hasImages = Array.isArray(images) && images.length > 0;
+      if (!hasImages && !verifiedOcrText) {
+        res.status(400).json({ error: 'يرجى تصوير أو رفع صورة واحدة على الأقل لورقة الطالب أو استخراج النص أولاً.' });
         return;
       }
 
@@ -542,53 +604,68 @@ async function startServer() {
       const rubricSummaryText = rubric.questions
         .map(
           (q) =>
-            `- معرف السؤال (questionId): "${q.id}"\n` +
-            `  الترتيب والعنوان: س${q.order}: ${q.title}\n` +
-            `  الدرجة العظمى: ${q.maxMarks}\n` +
-            `  الإجابة النموذجية: ${q.modelAnswer || 'غير محددة — قيّم بناءً على السلم المصوّر والمنهاج السوري'}\n` +
-            `  ضوابط الحسم والتصحيح: ${q.gradingNotes || 'توزيع عادل للدرجات الجزئية وفق وضوح الفكرة وصحتها الشرعية'}`
+            `- questionId="${q.id}" | س${q.order}: ${q.title} | العظمى: ${q.maxMarks} | الإجابة النموذجية: ${q.modelAnswer || 'وفق المنهاج'}${q.gradingNotes ? ` | ضوابط: ${q.gradingNotes}` : ''}`
         )
-        .join('\n\n');
+        .join('\n');
+
+      const rosterInstruction = buildStudentRosterInstruction(studentRoster);
+
+      // Fast Text-Only Mode: when printed/extracted text is already provided without images (~1s)
+      const isTextOnlyGrading = Boolean(verifiedOcrText) && !hasImages;
 
       const rubricImageParts =
-        Array.isArray(rubricImages) && rubricImages.length > 0
+        !isTextOnlyGrading && Array.isArray(rubricImages) && rubricImages.length > 0
           ? [
-              { text: 'أولاً: صور سلم التصحيح المرجعي المعتمد من المدرس:' },
+              { text: 'صور السلم:' },
               ...rubricImages.map((img) => ({
                 inlineData: {
                   mimeType: img.mimeType || 'image/jpeg',
                   data: img.base64,
                 },
               })),
-              { text: 'ثانياً: صور ورقة امتحان الطالب المطلوب تصحيحها:' },
+              { text: 'ورقة الطالب:' },
             ]
           : [];
 
-      const imageParts = images.map((img) => ({
-        inlineData: {
-          mimeType: img.mimeType || 'image/jpeg',
-          data: img.base64,
-        },
-      }));
+      const imageParts = !isTextOnlyGrading && Array.isArray(images)
+        ? images.map((img) => ({
+            inlineData: {
+              mimeType: img.mimeType || 'image/jpeg',
+              data: img.base64,
+            },
+          }))
+        : [];
 
-      const promptText = `
-أنت نظام OCR متخصص في قراءة الخط اليدوي (العربي والإنكليزي والفرنسي والمعادلات العلمية والرياضية) ومصحح خبير لمادة «${rubric.subject}» في المنهاج السوري (${rubric.gradeLevel}).
-أمامك ${rubricImageParts.length > 0 ? 'صور سلم التصحيح المعتمد وصور ورقة امتحان الطالب' : 'صور ورق امتحان طالب'}. المطلوب تنفيذ مرحلتين بدقة وإنصاف:
-المرحلة 1 (OCR): استخراج النص المكتوب بخط اليد كما كتبه الطالب لكل سؤال (أو خطوات الحل والمعادلات في المواد العلمية)، واستخراج اسم الطالب والرقم الامتحاني والشعبة من الترويسة.
-المرحلة 2 (المطابقة والتصحيح): مقارنة إجابات الطالب مع سلم التصحيح المرفق بدقة وتقدير العلامة المستحقة وفق طبيعة مادة ${rubric.subject}.
+      const promptText = isTextOnlyGrading
+        ? `
+أنت مصحح امتحانات دقيق ومنصف لمادة «${rubric.subject}» (${rubric.gradeLevel})${schoolName ? ` [المدرسة: ${schoolName}]` : ''}.
+تم استخراج نص ورقة الطالب أدناه بخط الطباعة. قارن كل إجابة بالسلم المعتمد وأخرج JSON مختصراً ومباشراً فقط (دون شروحات طويلة):
 
-بيانات سلم التصحيح (${rubric.title} — المجموع الكلي: ${rubric.totalMarks}):
+${rosterInstruction}
+
+النص المستخرج من ورقة الطالب:
+${verifiedOcrText}
+
+السلم (${rubric.title}):
 ${rubricSummaryText}
 
-قواعد قراءة الخط اليدوي وإنصاف الطالب وتصحيح المادة (مهم جداً):
-1. استعن بسياق السؤال ومصطلحات مادة «${rubric.subject}» في المنهاج السوري لفك تشابك الحروف المكتوبة بخط سريع أو غير منقوط أو رموز علمية غير واضحة.
-2. لا تحسم من علامة الطالب بسبب رداءة خطه أو سوء التنظيم الشكلي ما دامت الفكرة العلمية أو الأدبية أو الشرعية أو النتيجة مقروءة وصحيحة.
-3. التزم بضوابط المادة: في الآيات/الأحاديث/الأبيات الشعرية يُحاسَب على الدقة اللفظية وفق السلم؛ وفي الرياضيات والفيزياء والكيمياء تُمنح الدرجات الجزئية لخطوات الحل والقوانين والتعويض الصحيح؛ وفي العلوم والإنسانيات واللغات تُقدّر الأفكار الأساسية وصحة التعبير.
-4. فرّق بدقة بين «ورقة فارغة لم يُجب عنها الطالب» (تستحق 0) وبين «إجابة مكتوبة بخط رديء أو مشطوب ومصحّح»؛ فإذا وجدت كتابة لم تتمكن من قراءتها بيقين، لا تعطها صفراً تعسفياً، بل قدّرها بناءً على الكلمات/الخطوات المقروءة وضع confidence = "low" واذكر في التنبيه: «الخط غير واضح في هذا الجزء ويحتاج نظرة المدرس على الورقة».
-5. اقرأ ترويسة الورقة لاستخراج: اسم الطالب (studentName)، والرقم الامتحاني (examNumber)، والشعبة أو الصف (section) إن كانت مكتوبة؛ وإذا لم تظهر اتركها نصاً فارغاً "".
-6. لكل سؤال: ضع في ocrTranscribedText النص المستخرج من خط يد الطالب، وضع في studentAnswerSummary ملخصاً واضحاً لإجابة الطالب.
-7. يجب أن يكون score لكل سؤال بين 0 والدرجة العظمى لذلك السؤال، وبنفس معرفات questionId المذكورة في السلم تماماً.
-8. حدد confidence: "high" إذا كان الخط واضحاً تماماً، "medium" إذا احتجت لتخمين بعض الكلمات من السياق، "low" إذا كان الخط رديئاً أو باهتاً ويستلزم مراجعة المدرس للصورة.
+التعليمات:
+1. استخرج studentName من النص (وطابقه مع قائمة الطلاب إن وجدت) واستخرج examNumber (أو "").
+2. لكل سؤال في السلم (بنفس questionId): اكتب في studentAnswer إجابة الطالب المقابلة له من النص المستخرج، واحسب score المستحقة (بين 0 والعظمى بمضاعفات 0.5) بإنصاف وفق المعنى والصياغة العلمية أو الأدبية الصحيحة.
+3. حدد confidence ("high" ما لم يكن هناك نقص أو غموض واضح).
+`.trim()
+        : `
+اقرأ ورقة طالب في مادة «${rubric.subject}» (${rubric.gradeLevel})${schoolName ? ` [مرجع المدرسة: ${schoolName}]` : ''} وقارنها مباشرة بالسلم وأخرج JSON مختصراً ومباشراً فقط (دون شروحات طويلة):
+${verifiedOcrText ? `\nالنص المستخرج من الورقة:\n${verifiedOcrText}\n` : ''}
+${rosterInstruction}
+
+السلم (${rubric.title}):
+${rubricSummaryText}
+
+التعليمات:
+1. استخرج studentName: ${EXACT_STUDENT_ROSTER_RULE} واستخرج examNumber (أو "").
+2. لكل سؤال في السلم (بنفس questionId): اكتب في studentAnswer إجابة الطالب الحرفية المقروءة باختصار ودقة (تجنب التخمين القاموسي)، واحسب score المستحقة (بين 0 والعظمى بمضاعفات 0.5) بإنصاف ودون حسم بسبب رداءة الخط.
+3. حدد confidence ("high" أو "medium" أو "low" فقط إذا كان الخط غير واضح).
 `.trim();
 
       const response = await generateContentWithRetry(
@@ -598,53 +675,31 @@ ${rubricSummaryText}
             parts: [...rubricImageParts, ...imageParts, { text: promptText }],
           },
           config: {
-            systemInstruction: IMAGE_OCR_SYSTEM_INSTRUCTION,
+            systemInstruction: isTextOnlyGrading
+              ? 'أنت مصحح امتحانات سوري دقيق ومنصف. صحح إجابات الطالب النصية مقارنةً بسلم التصحيح وأخرج JSON منظماً فوراً.'
+              : IMAGE_OCR_SYSTEM_INSTRUCTION,
             temperature: 0.1,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
               properties: {
                 studentName: { type: Type.STRING },
                 examNumber: { type: Type.STRING },
-                section: { type: Type.STRING },
-                generalNotes: { type: Type.STRING },
                 questions: {
                   type: Type.ARRAY,
                   items: {
                     type: Type.OBJECT,
                     properties: {
                       questionId: { type: Type.STRING },
-                      ocrTranscribedText: {
-                        type: Type.STRING,
-                        description: 'النص الحرفي المستخرج بتقنية OCR من خط يد الطالب لهذا السؤال.',
-                      },
-                      studentAnswerSummary: {
-                        type: Type.STRING,
-                        description: 'ملخص أو توضيح لإجابة الطالب مقارنة بالسلم.',
-                      },
+                      studentAnswer: { type: Type.STRING },
                       score: { type: Type.NUMBER },
-                      feedback: {
-                        type: Type.STRING,
-                        description: 'سبب منح الدرجة أو سبب الحسم وفق سلم العلامات.',
-                      },
-                      confidence: {
-                        type: Type.STRING,
-                        description: 'واحدة من: high أو medium أو low',
-                      },
+                      confidence: { type: Type.STRING },
                     },
-                    required: [
-                      'questionId',
-                      'ocrTranscribedText',
-                      'studentAnswerSummary',
-                      'score',
-                      'feedback',
-                      'confidence',
-                    ],
+                    required: ['questionId', 'studentAnswer', 'score', 'confidence'],
                   },
                 },
               },
-              required: ['studentName', 'examNumber', 'section', 'generalNotes', 'questions'],
+              required: ['studentName', 'examNumber', 'questions'],
             },
           },
         },
@@ -654,17 +709,14 @@ ${rubricSummaryText}
       const rawText = (response.text ?? '{}').trim();
       const parsed = JSON.parse(rawText);
 
-      // Stage 2: Deterministic Arabic Normalization & Keyword/Levenshtein Comparison + Score Normalization
+      // Deterministic Arabic Normalization & Keyword Matching in 0ms
       const normalizedQuestions = rubric.questions.map((rq) => {
         const aiItem = Array.isArray(parsed.questions)
           ? parsed.questions.find((item: { questionId?: string }) => item.questionId === rq.id)
           : undefined;
-        const ocrText = String(aiItem?.ocrTranscribedText || '').trim();
-        const summaryText = String(
-          aiItem?.studentAnswerSummary || ocrText || 'لم يتم رصد إجابة واضحة لهذا السؤال.'
-        );
+        const ocrText = String(aiItem?.studentAnswer || '').trim();
         const matchMetrics = compareArabicAnswers(
-          ocrText || summaryText,
+          ocrText,
           rq.modelAnswer || rq.title,
           rq.category
         );
@@ -676,25 +728,161 @@ ${rubricSummaryText}
             ? aiItem.confidence
             : 'medium';
 
+        const conciseStatus =
+          conf === 'low'
+            ? 'الخط غير واضح — يرجى مراجعة الورقة'
+            : clamped >= rq.maxMarks
+              ? 'إجابة مطابقة للسلم'
+              : clamped > 0
+                ? 'درجة جزئية وفق السلم'
+                : ocrText
+                  ? 'غير مطابقة للسلم'
+                  : 'لم تُرصد إجابة';
+
         return {
           questionId: rq.id,
           score: Number.isNaN(clamped) ? 0 : clamped,
           ocrTranscribedText: ocrText,
-          studentAnswerSummary: summaryText,
+          studentAnswerSummary: ocrText || 'لم تُرصد إجابة واضحة لهذا السؤال.',
           lexicalMatchPercent: matchMetrics.lexicalMatchPercent,
           matchedKeywords: matchMetrics.matchedKeywords,
           missingKeywords: matchMetrics.missingKeywords,
-          feedback: String(aiItem?.feedback || 'يرجى مراجعة تقدير المعلم.'),
+          feedback: conciseStatus,
           confidence: conf,
         };
       });
+
+      const resolvedFullOcr =
+        verifiedOcrText ||
+        normalizedQuestions
+          .map((nq, i) =>
+            nq.ocrTranscribedText ? `س${i + 1}: ${nq.ocrTranscribedText}` : ''
+          )
+          .filter(Boolean)
+          .join('\n');
 
       res.json({
         grading: {
           studentName: String(parsed.studentName || '').trim(),
           examNumber: String(parsed.examNumber || '').trim(),
-          section: String(parsed.section || '').trim(),
-          generalNotes: String(parsed.generalNotes || '').trim(),
+          section: '',
+          generalNotes: '',
+          fullOcrText: resolvedFullOcr,
+          questions: normalizedQuestions,
+        },
+      });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // Fast Re-Comparison Endpoint when Teacher Clarifies Handwritten OCR Text
+  app.post('/api/regrade-text', async (req, res) => {
+    try {
+      const rubric = req.body?.rubric as Rubric | undefined;
+      const fullOcrText =
+        typeof req.body?.fullOcrText === 'string' ? req.body.fullOcrText.trim() : '';
+      const questionEdits = Array.isArray(req.body?.questionEdits)
+        ? (req.body.questionEdits as Array<{ questionId: string; ocrText: string }>)
+        : [];
+
+      if (!rubric || !Array.isArray(rubric.questions) || rubric.questions.length === 0) {
+        res.status(400).json({ error: 'بيانات سلم التصحيح غير مكتملة.' });
+        return;
+      }
+      if (!fullOcrText && questionEdits.length === 0) {
+        res.status(400).json({ error: 'يرجى تزويد نص إجابة الطالب لإعادة المقارنة.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const rubricSummaryText = rubric.questions
+        .map((q) => {
+          const edited = questionEdits.find((e) => e.questionId === q.id);
+          return (
+            `- questionId="${q.id}" | س${q.order}: ${q.title} | العظمى: ${q.maxMarks} | النموذجية: ${q.modelAnswer || 'وفق المنهاج'}` +
+            (edited?.ocrText?.trim() ? ` | إجابة الطالب: ${edited.ocrText.trim()}` : '')
+          );
+        })
+        .join('\n');
+
+      const promptText = `
+قارن إجابات الطالب التالية مع سلم مادة «${rubric.subject}» وأعد JSON مختصراً للدرجات فقط:
+${fullOcrText ? `النص الكامل:\n${fullOcrText}\n` : ''}
+${rubricSummaryText}
+`.trim();
+
+      const response = await generateContentWithRetry(
+        ai,
+        {
+          contents: { parts: [{ text: promptText }] },
+          config: {
+            systemInstruction: IMAGE_OCR_SYSTEM_INSTRUCTION,
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                questions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      questionId: { type: Type.STRING },
+                      studentAnswer: { type: Type.STRING },
+                      score: { type: Type.NUMBER },
+                    },
+                    required: ['questionId', 'studentAnswer', 'score'],
+                  },
+                },
+              },
+              required: ['questions'],
+            },
+          },
+        },
+        GRADING_MODEL_CHAIN
+      );
+
+      const parsed = JSON.parse((response.text ?? '{}').trim());
+      const normalizedQuestions = rubric.questions.map((rq) => {
+        const edited = questionEdits.find((e) => e.questionId === rq.id);
+        const aiItem = Array.isArray(parsed.questions)
+          ? parsed.questions.find((item: { questionId?: string }) => item.questionId === rq.id)
+          : undefined;
+        const ocrText = (edited?.ocrText || String(aiItem?.studentAnswer || '')).trim();
+        const matchMetrics = compareArabicAnswers(
+          ocrText,
+          rq.modelAnswer || rq.title,
+          rq.category
+        );
+        const rawScore = Number(aiItem?.score ?? 0);
+        const clamped = Math.max(0, Math.min(rq.maxMarks, Math.round(rawScore * 2) / 2));
+
+        const conciseStatus =
+          clamped >= rq.maxMarks
+            ? 'إجابة مطابقة للسلم'
+            : clamped > 0
+              ? 'درجة جزئية وفق السلم'
+              : 'تم التقييم بعد التوضيح';
+
+        return {
+          questionId: rq.id,
+          score: Number.isNaN(clamped) ? 0 : clamped,
+          ocrTranscribedText: ocrText,
+          studentAnswerSummary: ocrText,
+          lexicalMatchPercent: matchMetrics.lexicalMatchPercent,
+          matchedKeywords: matchMetrics.matchedKeywords,
+          missingKeywords: matchMetrics.missingKeywords,
+          feedback: conciseStatus,
+          confidence: 'high' as const,
+        };
+      });
+
+      res.json({
+        grading: {
+          generalNotes: '',
+          fullOcrText,
           questions: normalizedQuestions,
         },
       });
@@ -777,9 +965,6 @@ ${rubricSummaryText}
           config: {
             systemInstruction: IMAGE_OCR_SYSTEM_INSTRUCTION,
             temperature: 0.1,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
-            },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -823,13 +1008,56 @@ ${rubricSummaryText}
   // Lightweight bounded OCR cache to avoid duplicate API calls & save quota
   const ocrResultCache = new Map<string, { extracted_text: string; has_text: boolean }>();
 
-  // Shared Streamlined Verbatim OCR Helper (gemini-2.5-flash primary + temperature 0.1)
+  // Context Builder for Student Handwritten Paper OCR (matches Sullam quality & prevents dictionary guessing)
+  const buildStudentPaperOcrContext = (
+    rubricCtx?: {
+      title?: string;
+      subject?: string;
+      gradeLevel?: string;
+      questions?: Array<{ order?: number; title?: string; modelAnswer?: string }>;
+    },
+    schoolName?: string,
+    studentRoster?: unknown
+  ): string => {
+    const parts: string[] = [];
+    if (rubricCtx?.subject || rubricCtx?.gradeLevel) {
+      parts.push(
+        `المادة الدراسية: ${rubricCtx.subject || ''} ${rubricCtx.gradeLevel ? `(${rubricCtx.gradeLevel})` : ''}.`
+      );
+    }
+    if (schoolName?.trim()) {
+      parts.push(
+        `اسم المدرسة المسجل في حساب المدرس للمرجع السياقي فقط: «${schoolName.trim()}» (ولكن التزم تماماً بما هو مكتوب بالحبر في الورقة إن اختلف).`
+      );
+    }
+    parts.push(buildStudentRosterInstruction(studentRoster));
+    if (Array.isArray(rubricCtx?.questions) && rubricCtx.questions.length > 0) {
+      const qList = rubricCtx.questions
+        .slice(0, 15)
+        .map(
+          (q, i) =>
+            `س${q.order ?? i + 1}: ${String(q.title || '').trim()}${
+              q.modelAnswer?.trim() ? ` [مفاهيم السلم: ${q.modelAnswer.trim().slice(0, 120)}]` : ''
+            }`
+        )
+        .join('\n');
+      parts.push(
+        `الأسئلة المرجعية في السلم لفهم سياق الجمل وفك الكلمات المتشابكة (انقل نص الورقة كما كتبه الطالب حرفياً ولا تستبدل إجابته بنص السلم):\n${qList}`
+      );
+    }
+    parts.push(
+      'تنبيه صارم حول خط اليد: تفحّص شكل الحروف والنقاط المرسومة بالحبر بدقة. لا تستبدل أبداً اسماً مكتوباً (مثل اسم مدرسة مثل «داعل» أو اسم طالب في الترويسة) باسم شائع من القاموس أو من ذاكرتك. استخدم سياق الجملة نفسها وسياق المادة لفك الحروف المتشابكة أو قليلة التنقيط (مثل التمييز بين «الانقلابات» و«الاتحادات» عندما تسبقها كلمة «انقلابي»، أو بين «حصلت» و«وصلت»).'
+    );
+    return parts.join('\n');
+  };
+
+  // Shared Fast High-Accuracy Verbatim OCR Helper (gemini-2.5-flash + temperature 0.1 + plain line-by-line output)
   const runVerbatimOcr = async (
     imageList: Array<{ mimeType?: string; base64: string }>,
     extraHint = ''
   ): Promise<{ extracted_text: string; has_text: boolean }> => {
     const cacheHasher = createHash('sha256');
-    cacheHasher.update('gemini-2.5-flash:t0.1:');
+    cacheHasher.update('gemini-flash:v4-smart2k:');
     cacheHasher.update(extraHint);
     for (const img of imageList) {
       cacheHasher.update(img.base64);
@@ -841,50 +1069,51 @@ ${rubricSummaryText}
     }
 
     const ai = getAiClient();
-    const promptLine = extraHint
-      ? `استخرج النص الموجود في الصورة بدقة تامة وحرفية. ${extraHint}`
-      : 'استخرج النص الموجود في الصورة بدقة تامة وحرفية.';
+    const promptLines = [
+      'اقرأ كل النصوص المكتوبة بخط اليد أو المطبوعة في هذه الصور بدقة بصرية عالية حرفاً بحرف وسطراً بسطر، واكتب كل سطر في سطر مستقل تماماً كما يظهر في الورقة.',
+      'ممنوع الاختصار أو الدمج أو التحوير أو التخمين القاموسي للأسماء والكلمات؛ التزم برسم الحروف الفعلي في الحبر وسياق الجملة.',
+      extraHint,
+      'أعد النص المستخرج مباشرة فقط بدون أي مقدمات أو تعليقات أو رموز JSON أو ```. إذا كانت الصورة خالية تماماً من أي كتابة اكتب فقط: NO_TEXT_FOUND',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
     const response = await generateContentWithRetry(
       ai,
       {
         contents: {
           parts: [
-            { text: promptLine },
             ...imageList.map((img) => ({
               inlineData: {
                 mimeType: img.mimeType || 'image/jpeg',
                 data: img.base64,
               },
             })),
+            { text: promptLines },
           ],
         },
         config: {
           systemInstruction: IMAGE_OCR_SYSTEM_INSTRUCTION,
           temperature: 0.1,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              extracted_text: { type: Type.STRING },
-              has_text: { type: Type.BOOLEAN },
-            },
-            required: ['extracted_text', 'has_text'],
-          },
         },
       },
       OCR_MODEL_CHAIN
     );
 
-    const raw = (response.text ?? '{}').trim();
-    const cleanJson = raw.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-    const parsed = JSON.parse(cleanJson) as {
-      extracted_text?: string;
-      has_text?: boolean;
-    };
-    const extracted_text = String(parsed.extracted_text || '').trim();
-    const has_text = Boolean(parsed.has_text && extracted_text.length > 0);
+    const raw = (response.text ?? '').trim();
+    const cleaned = raw
+      .replace(/^```(?:text|markdown|plaintext)?\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+
+    const isEmptyMarker =
+      !cleaned ||
+      cleaned === 'NO_TEXT_FOUND' ||
+      cleaned === '[ورقة فارغة]' ||
+      cleaned === 'ورقة فارغة';
+
+    const extracted_text = isEmptyMarker ? '' : cleaned;
+    const has_text = extracted_text.length > 0;
     const result = { extracted_text, has_text };
 
     if (has_text) {
@@ -898,11 +1127,25 @@ ${rubricSummaryText}
     return result;
   };
 
-  // Direct Verbatim OCR Endpoint ({ extracted_text, has_text })
+  // Direct Verbatim OCR Endpoint ({ extracted_text, has_text, items })
   app.post('/api/ocr-text', async (req, res) => {
     try {
       const images = req.body?.images as Array<{ mimeType: string; base64: string }> | undefined;
       const singleImage = req.body?.image as { mimeType: string; base64: string } | undefined;
+      const subjectHint =
+        typeof req.body?.subjectHint === 'string' ? req.body.subjectHint.trim() : '';
+      const schoolName =
+        typeof req.body?.schoolName === 'string' ? req.body.schoolName.trim() : '';
+      const studentRoster = req.body?.studentRoster;
+      const rubricContext = req.body?.rubricContext as
+        | {
+            title?: string;
+            subject?: string;
+            gradeLevel?: string;
+            questions?: Array<{ order?: number; title?: string; modelAnswer?: string }>;
+          }
+        | undefined;
+
       const imageList =
         Array.isArray(images) && images.length > 0
           ? images
@@ -915,8 +1158,29 @@ ${rubricSummaryText}
         return;
       }
 
-      const ocr = await runVerbatimOcr(imageList);
-      res.json(ocr);
+      const contextHint = [
+        subjectHint,
+        buildStudentPaperOcrContext(rubricContext, schoolName, studentRoster),
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const ocr = await runVerbatimOcr(imageList, contextHint);
+      const lines = ocr.extracted_text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const items = lines.map((line, idx) => {
+        const match = line.match(
+          /^([0-9٠-٩]{1,3}|س[0-9٠-٩]{1,2}|[أ-ي]|[a-zA-Z])[.\-)\]:/]+\s*(.+)$/
+        );
+        const text = match ? match[2].trim() : line;
+        const number = match ? match[1].trim() : String(idx + 1);
+        const isArabic = /[\u0600-\u06FF]/.test(text);
+        return { number, text, isArabic };
+      });
+
+      res.json({ ...ocr, items });
     } catch (err) {
       const formatted = formatGeminiError(err);
       res.status(formatted.status).json({ error: formatted.message, detail: formatted.detail });

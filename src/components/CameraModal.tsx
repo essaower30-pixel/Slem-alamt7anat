@@ -90,8 +90,8 @@ export const CameraModal: React.FC<CameraModalProps> = ({
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: facingMode },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
+            width: { ideal: 3840 },
+            height: { ideal: 2160 },
           },
           audio: false,
         });
@@ -198,7 +198,7 @@ export const CameraModal: React.FC<CameraModalProps> = ({
       return;
     }
     ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
-    setSnappedDataUrl(canvas.toDataURL('image/jpeg', 0.94));
+    setSnappedDataUrl(canvas.toDataURL('image/jpeg', 0.92));
   };
 
   return (
