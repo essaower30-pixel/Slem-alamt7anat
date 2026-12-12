@@ -43,6 +43,7 @@ import {
   flushOfflineQueue,
   getDeletedResultIds,
   getDeletedRubricIds,
+  isRemovedTargetTitle,
   loadLocalSnapshot,
   markResultDeleted,
   markRubricDeleted,
@@ -90,9 +91,31 @@ function mergeNewestById<T extends { id: string; updatedAt?: string; createdAt?:
   return Array.from(map.values());
 }
 
+const BOOK_EXAM_DRAFT_KEY = 'sullam_book_exam_draft_v1';
+
+function isTargetRemovedRubric(rubric: Rubric): boolean {
+  return isRemovedTargetTitle(rubric.title);
+}
+
+function clearStaleRemovedDraft(): void {
+  try {
+    const raw = localStorage.getItem(BOOK_EXAM_DRAFT_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { examTitle?: string };
+    if (isRemovedTargetTitle(parsed?.examTitle)) {
+      localStorage.removeItem(BOOK_EXAM_DRAFT_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function filterTeacherRubrics(list: Rubric[], subject: string): Rubric[] {
   return list.filter(
-    (r) => !r.id.startsWith('preset-') && r.subject === subject
+    (r) =>
+      !r.id.startsWith('preset-') &&
+      !isTargetRemovedRubric(r) &&
+      r.subject === subject
   );
 }
 
@@ -243,6 +266,27 @@ export default function App() {
             .map((m) => m.payload.id)
         );
 
+        const targetPurgeIds = Array.from(
+          new Set(
+            [...pendingRubricSaves, ...fsRubrics, ...apiRubrics, ...localSnapshot.rubrics]
+              .filter(isTargetRemovedRubric)
+              .map((r) => r.id)
+          )
+        );
+
+        if (targetPurgeIds.length > 0) {
+          clearStaleRemovedDraft();
+          await Promise.all(
+            targetPurgeIds.map(async (purgeId) => {
+              await markRubricDeleted(purgeId);
+              void deleteRubricFromFirestore(session.uid, purgeId);
+              void fetch(`/api/rubrics/${encodeURIComponent(purgeId)}`, {
+                method: 'DELETE',
+              }).catch(() => {});
+            })
+          );
+        }
+
         const mergedRubrics = filterTeacherRubrics(
           mergeNewestById(
             pendingRubricSaves,
@@ -310,7 +354,13 @@ export default function App() {
   // Sync Firebase Auth state when available (without clearing localStorage session offline!)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
-      if (fbUser && !getSavedTeacherSession()) {
+      if (!fbUser) return;
+      const saved = getSavedTeacherSession();
+      if (saved && saved.uid === fbUser.uid) {
+        void syncWithBackendAndFirestore(saved, false);
+        return;
+      }
+      if (!saved) {
         void fetchTeacherProfileFromFirestore(fbUser.uid).then((prof) => {
           if (prof) {
             setTeacherSession(prof);
@@ -325,7 +375,7 @@ export default function App() {
       }
     });
     return unsubscribe;
-  }, []);
+  }, [syncWithBackendAndFirestore]);
 
   useEffect(() => {
     if (!teacherSession) {
@@ -337,12 +387,23 @@ export default function App() {
     setIsLoading(true);
 
     const initOfflineFirst = async () => {
+      clearStaleRemovedDraft();
       const snapshot = await loadLocalSnapshot({
         teacherName: teacherSession.fullName,
         schoolName: teacherSession.schoolName,
         governorate: teacherSession.governorate || 'دمشق',
         defaultSubject: teacherSession.subject,
       });
+
+      const localTargetPurge = snapshot.rubrics.filter(isTargetRemovedRubric);
+      if (localTargetPurge.length > 0) {
+        await Promise.all(
+          localTargetPurge.map(async (r) => {
+            await markRubricDeleted(r.id);
+            void deleteRubricFromFirestore(teacherSession.uid, r.id);
+          })
+        );
+      }
 
       if (!cancelled) {
         const filteredRubrics = filterTeacherRubrics(

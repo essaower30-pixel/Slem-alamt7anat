@@ -81,6 +81,7 @@ service cloud.firestore {
           'title',
           'gradeLevel',
           'section',
+          'examDate',
           'subject',
           'books',
           'totalMarks',
@@ -95,6 +96,7 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.gradeLevel is string && data.gradeLevel.size() >= 1 && data.gradeLevel.size() <= 100
         && data.section is string && data.section.size() <= 60
+        && (!('examDate' in data) || (data.examDate is string && data.examDate.size() <= 40))
         && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80
         && (!('books' in data) || (data.books is list && data.books.size() <= 10 && (data.books.size() == 0 || data.books[0] is string)))
         && data.totalMarks is number && data.totalMarks >= 1 && data.totalMarks <= 1000
@@ -217,6 +219,7 @@ service cloud.firestore {
           'title',
           'gradeLevel',
           'section',
+          'examDate',
           'books',
           'totalMarks',
           'passPercentage',

@@ -13,6 +13,19 @@ const KEYS = {
   deletedResults: 'deleted_results',
 } as const;
 
+export const REMOVED_TARGET_RUBRIC_TITLE = 'سلم التاريخ جديد';
+
+export function normalizeRubricTitleText(title?: string): string {
+  return String(title || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isRemovedTargetTitle(title?: string): boolean {
+  return normalizeRubricTitleText(title) === REMOVED_TARGET_RUBRIC_TITLE;
+}
+
 export type OfflineMutation =
   | {
       id: string;
@@ -137,7 +150,11 @@ export async function loadLocalSnapshot(defaultProfile: TeacherProfile): Promise
     ]);
 
   const cleanRubrics = Array.isArray(storedRubrics)
-    ? storedRubrics.filter((r) => !String(r.id || '').startsWith('preset-'))
+    ? storedRubrics.filter(
+        (r) =>
+          !String(r.id || '').startsWith('preset-') &&
+          !isRemovedTargetTitle(r.title)
+      )
     : [];
 
   return {
@@ -149,7 +166,12 @@ export async function loadLocalSnapshot(defaultProfile: TeacherProfile): Promise
 }
 
 export async function persistLocalRubrics(rubrics: Rubric[]): Promise<void> {
-  await idbSet(KEYS.rubrics, rubrics);
+  const clean = rubrics.filter(
+    (r) =>
+      !String(r.id || '').startsWith('preset-') &&
+      !isRemovedTargetTitle(r.title)
+  );
+  await idbSet(KEYS.rubrics, clean);
 }
 
 export async function persistLocalResults(

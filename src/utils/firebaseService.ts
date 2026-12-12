@@ -529,6 +529,10 @@ export async function fetchRubricsFromFirestore(
         title: String(data.title || 'سلم تصحيح'),
         gradeLevel: String(data.gradeLevel || ''),
         section: String(data.section || ''),
+        examDate:
+          typeof data.examDate === 'string' && data.examDate.trim()
+            ? data.examDate.trim()
+            : undefined,
         subject: String(data.subject || ''),
         books: Array.isArray(data.books)
           ? data.books.map((b) => String(b || '').trim()).filter(Boolean).slice(0, 10)
@@ -591,6 +595,8 @@ export async function saveRubricToFirestore(
 
   if (cleanQuestions.length === 0) return;
 
+  const cleanExamDate = String(rubric.examDate || '').trim().slice(0, 40);
+
   try {
     const ref = doc(db, 'rubrics', docId);
     const existingSnap = await getDoc(ref);
@@ -599,6 +605,7 @@ export async function saveRubricToFirestore(
         title: String(rubric.title || 'سلم تصحيح').slice(0, 200),
         gradeLevel: String(rubric.gradeLevel || 'الصف السابع').slice(0, 100),
         section: String(rubric.section || '').slice(0, 60),
+        examDate: cleanExamDate,
         books: cleanBooks,
         totalMarks: Math.max(1, Math.min(1000, Number(rubric.totalMarks) || 100)),
         passPercentage: Math.max(
@@ -615,6 +622,7 @@ export async function saveRubricToFirestore(
         title: String(rubric.title || 'سلم تصحيح').slice(0, 200),
         gradeLevel: String(rubric.gradeLevel || 'الصف السابع').slice(0, 100),
         section: String(rubric.section || '').slice(0, 60),
+        examDate: cleanExamDate,
         subject: String(lockedSubject || rubric.subject || SYRIAN_SUBJECTS[0]).slice(
           0,
           80

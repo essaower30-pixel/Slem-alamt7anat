@@ -16,6 +16,7 @@ import {
   ArrowUpDown,
   Lock,
   PenLine,
+  Calendar,
 } from 'lucide-react';
 import type {
   ExamDocumentData,
@@ -37,6 +38,8 @@ import {
   processImageFile,
   safeReadApiJson,
 } from '../utils/gradingHelpers';
+import { formatExamDateDisplay } from '../utils/rubricExportShare';
+import { isRemovedTargetTitle } from '../utils/offlineStore';
 import { CameraModal } from './CameraModal';
 import { ImageCropModal } from './ImageCropPanel';
 import { ExamPreviewScreen } from './ExamPreviewScreen';
@@ -203,6 +206,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
     grade: string;
     section: string;
     examTitle: string;
+    examDate: string;
     duration: string;
     bookSlots: string[];
     paragraphs: ExamParagraphData[];
@@ -213,8 +217,16 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
       const parsed = JSON.parse(raw);
       if (
         parsed?.editingRubricId?.startsWith?.('preset-') ||
-        (lockedSubject && parsed?.subject && parsed.subject !== lockedSubject)
+        (lockedSubject && parsed?.subject && parsed.subject !== lockedSubject) ||
+        isRemovedTargetTitle(parsed?.examTitle)
       ) {
+        if (isRemovedTargetTitle(parsed?.examTitle)) {
+          try {
+            localStorage.removeItem(DRAFT_KEY);
+          } catch {
+            // Ignore storage errors
+          }
+        }
         return {};
       }
       if (Array.isArray(parsed?.paragraphs) && parsed.paragraphs.length > 0) {
@@ -303,7 +315,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
         defaultSubject ||
         profile?.defaultSubject ||
         SYRIAN_SUBJECTS[0];
-      return `سلم ${subj} جديد`;
+      return `سلم تصحيح ${subj}`;
     }
     return (
       initialDraft.examTitle ||
@@ -311,6 +323,11 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
       'سلم تصحيح - امتحان فصلي'
     );
   });
+  const [examDate, setExamDate] = useState<string>(
+    initialDraft.examDate ??
+      (!startBlank ? initialSelectedRubric?.examDate : undefined) ??
+      ''
+  );
   const [duration, setDuration] = useState(initialDraft.duration || 'ساعة واحدة');
 
   const [bookSlots, setBookSlots] = useState<string[]>(() => {
@@ -433,6 +450,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
           grade,
           section,
           examTitle,
+          examDate,
           duration,
           bookSlots,
           paragraphs: compactParagraphs,
@@ -449,9 +467,35 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
     grade,
     section,
     examTitle,
+    examDate,
     duration,
     bookSlots,
     paragraphs,
+  ]);
+
+  // Guard against any cached draft/tab retaining the deleted 'سلم التاريخ جديد' header title
+  useEffect(() => {
+    if (isRemovedTargetTitle(examTitle)) {
+      setEditingRubricId(null);
+      setExamTitle(
+        initialSelectedRubric?.title || `سلم تصحيح ${effectiveSubject}`
+      );
+    }
+    if (
+      editingRubricId &&
+      !customOnlyRubrics.some((r) => r.id === editingRubricId)
+    ) {
+      setEditingRubricId(null);
+      if (isRemovedTargetTitle(examTitle)) {
+        setExamTitle(`سلم تصحيح ${effectiveSubject}`);
+      }
+    }
+  }, [
+    examTitle,
+    editingRubricId,
+    customOnlyRubrics,
+    effectiveSubject,
+    initialSelectedRubric,
   ]);
 
   const loadRubricIntoEditor = (rubric: Rubric) => {
@@ -459,6 +503,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
     setExamTitle(rubric.title);
     setGrade(rubric.gradeLevel || SYRIAN_GRADE_LEVELS[2]);
     setSection(rubric.section || '');
+    setExamDate(rubric.examDate || '');
     if (!lockedSubject && rubric.subject) {
       setSubject(rubric.subject);
     }
@@ -475,8 +520,9 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
   const handleStartNewRubric = () => {
     const baseTime = Date.now();
     setEditingRubricId(null);
-    setExamTitle(`سلم ${effectiveSubject} جديد`);
+    setExamTitle(`سلم تصحيح ${effectiveSubject}`);
     setSection('');
+    setExamDate('');
     setBookFilter('ALL');
     const suggested = SUBJECT_BOOK_SUGGESTIONS[effectiveSubject];
     setBookSlots(suggested && suggested.length >= 2 ? [...suggested] : ['', '']);
@@ -950,6 +996,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
       subject: effectiveSubject,
       grade,
       exam_title: examTitle,
+      exam_date: examDate,
       duration,
       total_marks: totalMarks,
     },
@@ -961,6 +1008,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
     if (patch.subject !== undefined && !lockedSubject) setSubject(patch.subject);
     if (patch.grade !== undefined) setGrade(patch.grade);
     if (patch.exam_title !== undefined) setExamTitle(patch.exam_title);
+    if (patch.exam_date !== undefined) setExamDate(patch.exam_date);
     if (patch.duration !== undefined) setDuration(patch.duration);
   };
 
@@ -1048,6 +1096,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
           `${effectiveSubject} (${grade})${cleanBooks.length > 0 ? ` — ${cleanBooks.join(' و')}` : ''}`,
         gradeLevel: grade,
         ...(section.trim() ? { section: section.trim() } : {}),
+        ...(examDate.trim() ? { examDate: examDate.trim() } : {}),
         subject: effectiveSubject,
         ...(cleanBooks.length > 0 ? { books: cleanBooks } : {}),
         totalMarks: assembledQuestions.reduce((s, q) => s + q.maxMarks, 0),
@@ -1230,14 +1279,72 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
 
           {/* Header Metadata + Multi-Book Inputs + Capture Controls */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-7 space-y-5">
-            <div>
-              <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
-                <BookOpen className="w-5 h-5 text-emerald-700 shrink-0" />
-                <span>إعداد سلم التصحيح وأسماء الكتب</span>
-              </h2>
-              <p className="mt-1 text-xs sm:text-sm text-slate-600 leading-relaxed">
-                أدخل عنوان السلم وأسماء الكتب (إذا كانت المادة تتضمن أكثر من كتاب مثل الجبر والهندسة)، ثم اكتب الأسئلة يدوياً أو صوّرها وافرزها حسب الكتاب، واحفظ السلم لاستخدامه في صفحة التصحيح.
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
+                  <BookOpen className="w-5 h-5 text-emerald-700 shrink-0" />
+                  <span>إعداد سلم التصحيح وأسماء الكتب</span>
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  أدخل عنوان السلم وأسماء الكتب (إذا كانت المادة تتضمن أكثر من كتاب مثل الجبر والهندسة)، ثم اكتب الأسئلة يدوياً أو صوّرها وافرزها حسب الكتاب، واحفظ السلم لاستخدامه في صفحة التصحيح.
+                </p>
+              </div>
+            </div>
+
+            {/* Official Syrian Rubric Header Preview Bar */}
+            <div className="rounded-xl border border-emerald-200 bg-slate-50/90 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="border-r-4 border-emerald-700 pr-3 space-y-0.5">
+                <div className="text-xs sm:text-sm font-bold text-slate-900">
+                  الجمهورية العربية السورية
+                </div>
+                <div className="text-xs font-bold text-emerald-800">
+                  مديرية التربية
+                </div>
+                <div className="text-[11px] sm:text-xs text-slate-700 font-medium flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5">
+                  <span>{schoolName.trim() || profile?.schoolName || 'المدرسة'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{effectiveSubject}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{grade}</span>
+                  {section.trim() && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>الشعبة: {section.trim()}</span>
+                    </>
+                  )}
+                  {duration.trim() && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>المدة: {duration.trim()}</span>
+                    </>
+                  )}
+                  {examDate.trim() && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-emerald-900 tabular-nums">
+                        التاريخ: {formatExamDateDisplay(examDate)}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
+                <div className="px-3 py-1.5 rounded-lg bg-white border border-emerald-200 text-center tabular-nums">
+                  <div className="text-[10px] font-semibold text-emerald-800">
+                    عنوان السلم
+                  </div>
+                  <div className="text-xs font-bold text-slate-900 max-w-[180px] truncate">
+                    {examTitle.trim() || `سلم ${effectiveSubject}`}
+                  </div>
+                </div>
+                <div className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-center tabular-nums">
+                  <div className="text-[10px] text-emerald-100">المجموع</div>
+                  <div className="text-sm font-bold leading-tight">
+                    {totalMarks} درجة
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Structured exam_header Fields */}
@@ -1315,7 +1422,7 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
                 </select>
               </div>
 
-              <div>
+              <div className="sm:col-span-2 lg:col-span-2">
                 <label className="block text-xs font-medium text-slate-600 mb-1">
                   اسم / عنوان السلم
                 </label>
@@ -1338,6 +1445,35 @@ export const BookExamA4Builder: React.FC<BookExamA4BuilderProps> = ({
                   onChange={(e) => setDuration(e.target.value)}
                   placeholder="ساعة واحدة..."
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700"
+                />
+              </div>
+
+              <div className="sm:col-span-1 lg:col-span-2">
+                <label
+                  htmlFor="builder-exam-date"
+                  className="flex items-center justify-between text-xs font-medium text-slate-600 mb-1"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    <span>تاريخ الامتحان (اختيار من التقويم)</span>
+                  </span>
+                  {examDate && (
+                    <button
+                      type="button"
+                      onClick={() => setExamDate('')}
+                      className="text-[11px] font-semibold text-slate-500 hover:text-red-700 transition-colors"
+                    >
+                      مسح
+                    </button>
+                  )}
+                </label>
+                <input
+                  id="builder-exam-date"
+                  type="date"
+                  dir="ltr"
+                  value={examDate}
+                  onChange={(e) => setExamDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700 text-right tabular-nums"
                 />
               </div>
             </div>

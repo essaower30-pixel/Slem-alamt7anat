@@ -10,6 +10,16 @@ function sanitizeFileName(name: string): string {
   return cleaned || 'سلم_التصحيح';
 }
 
+export function formatExamDateDisplay(rawDate?: string): string {
+  const val = String(rawDate || '').trim();
+  if (!val) return '';
+  const isoMatch = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    return `${isoMatch[1]}/${isoMatch[2]}/${isoMatch[3]}`;
+  }
+  return val;
+}
+
 export interface GroupedRubricBook {
   bookName: string;
   questions: Array<{ question: Rubric['questions'][number]; displayOrder: number }>;
@@ -54,17 +64,20 @@ export function formatRubricAsWhatsAppText(
     rubric.questions.reduce((sum, q) => sum + Number(q.maxMarks || 0), 0) ||
     rubric.totalMarks;
 
+  const formattedDate = formatExamDateDisplay(rubric.examDate);
   const lines: string[] = [
+    `*الجمهورية العربية السورية*`,
+    `*مديرية التربية*`,
     `*سلم التصحيح — ${rubric.title || rubric.subject}*`,
     `• المادة: ${rubric.subject}`,
-    `• الصف: ${rubric.gradeLevel}${rubric.section ? ` — الشعبة: ${rubric.section}` : ''}`,
+    `• الصف: ${rubric.gradeLevel}${rubric.section ? ` — الشعبة: ${rubric.section}` : ''}${formattedDate ? ` — التاريخ: ${formattedDate}` : ''}`,
     `• المجموع الكلي: *${total} درجة* (النجاح من ${rubric.passPercentage}%)`,
   ];
 
   if (profile?.teacherName || profile?.schoolName) {
     const teacherPart = profile.teacherName ? `المدرس: ${profile.teacherName}` : '';
     const schoolPart = profile.schoolName ? `المدرسة: ${profile.schoolName}` : '';
-    lines.push(`• ${[teacherPart, schoolPart].filter(Boolean).join(' | ')}`);
+    lines.push(`• ${[schoolPart, teacherPart].filter(Boolean).join(' | ')}`);
   }
 
   lines.push('', '━━━━━━━━━━━━━━━', '*توزيع الأسئلة والعلامات:*');
@@ -186,7 +199,7 @@ function buildRubricSheetCanvases(
   const PAGE_W = 1240;
   const PADDING = 56;
   const INNER_W = PAGE_W - PADDING * 2;
-  const HEADER_H = 210;
+  const HEADER_H = 268;
   const FOOTER_H = 88;
   const MAX_PAGE_H = 1754; // A4 ratio (1240 x 1754 at ~150 DPI)
 
@@ -293,43 +306,49 @@ function buildRubricSheetCanvases(
     ctx.fillStyle = '#047857';
     ctx.fillRect(0, 0, PAGE_W, HEADER_H);
 
-    // Right-aligned header text
+    // Right-aligned official Syrian header text
     ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 25px "Cairo", "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText('الجمهورية العربية السورية', PAGE_W - PADDING, 48);
+
     ctx.fillStyle = '#d1fae5';
-    ctx.font = '600 22px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(
-      `سلم التصحيح المعتمد`,
-      PAGE_W - PADDING,
-      54
-    );
+    ctx.font = '600 21px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText('مديرية التربية', PAGE_W - PADDING, 80);
+
+    ctx.fillStyle = '#a7f3d0';
+    ctx.font = '600 19px "IBM Plex Sans Arabic", sans-serif';
+    ctx.fillText('سلم التصحيح المعتمد', PAGE_W - PADDING, 114);
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = '700 38px "Cairo", "IBM Plex Sans Arabic", sans-serif';
+    ctx.font = '700 35px "Cairo", "IBM Plex Sans Arabic", sans-serif';
     const headerTitle = rubric.title || `سلم تصحيح ${rubric.subject}`;
-    ctx.fillText(headerTitle.slice(0, 56), PAGE_W - PADDING, 108);
+    ctx.fillText(headerTitle.slice(0, 56), PAGE_W - PADDING, 166);
 
     ctx.fillStyle = '#ecfdf5';
-    ctx.font = '500 23px "IBM Plex Sans Arabic", sans-serif';
+    ctx.font = '500 20px "IBM Plex Sans Arabic", sans-serif';
+    const formattedExamDate = formatExamDateDisplay(rubric.examDate);
     const metaParts = [
       `المادة: ${rubric.subject}`,
       `الصف: ${rubric.gradeLevel}`,
       rubric.section ? `الشعبة: ${rubric.section}` : '',
-      profile?.teacherName ? `المدرس: ${profile.teacherName}` : '',
+      formattedExamDate ? `التاريخ: ${formattedExamDate}` : '',
       profile?.schoolName ? `المدرسة: ${profile.schoolName}` : '',
+      profile?.teacherName ? `المدرس: ${profile.teacherName}` : '',
     ].filter(Boolean);
-    ctx.fillText(metaParts.join('  ·  '), PAGE_W - PADDING, 156);
+    ctx.fillText(metaParts.join('  ·  '), PAGE_W - PADDING, 218);
 
     // Left total marks pill in header
-    drawRoundedRect(ctx, PADDING, 46, 175, 110, 14);
+    drawRoundedRect(ctx, PADDING, 72, 175, 122, 14);
     ctx.fillStyle = 'rgba(255,255,255,0.16)';
     ctx.fill();
     ctx.textAlign = 'center';
     ctx.fillStyle = '#d1fae5';
     ctx.font = '600 20px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText('المجموع الكلي', PADDING + 87.5, 86);
+    ctx.fillText('المجموع الكلي', PADDING + 87.5, 114);
     ctx.fillStyle = '#ffffff';
     ctx.font = '700 40px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText(`${totalMarks}`, PADDING + 87.5, 134);
+    ctx.fillText(`${totalMarks}`, PADDING + 87.5, 164);
 
     // Render each block
     let cursorY = HEADER_H + 34;
@@ -795,6 +814,7 @@ export interface A4ExamSheetInput {
   subject: string;
   gradeLevel: string;
   section?: string;
+  examDate?: string;
   duration?: string;
   sheetDirection?: 'auto' | 'rtl' | 'ltr';
   sections: A4ExamParagraphSection[];
@@ -924,11 +944,14 @@ export function formatA4ExamAsText(
     0
   );
   const effectiveSchool = exam.schoolName?.trim() || profile?.schoolName?.trim();
+  const formattedExamDate = formatExamDateDisplay(exam.examDate);
 
   const lines: string[] = [
+    `*الجمهورية العربية السورية*`,
+    `*مديرية التربية*`,
     `*${exam.examTitle || `ورقة امتحان ${exam.subject}`}*`,
     ...(effectiveSchool ? [`المدرسة: ${effectiveSchool}`] : []),
-    `المادة: ${exam.subject} | الصف: ${exam.gradeLevel}${exam.section ? ` | الشعبة: ${exam.section}` : ''}`,
+    `المادة: ${exam.subject} | الصف: ${exam.gradeLevel}${exam.section ? ` | الشعبة: ${exam.section}` : ''}${formattedExamDate ? ` | التاريخ: ${formattedExamDate}` : ''}`,
     `${exam.duration ? `المدة: ${exam.duration} | ` : ''}المجموع الكلي: *${totalMarks} علامة*`,
   ];
 
@@ -974,7 +997,7 @@ function buildA4ExamCanvases(
   const PAGE_W = 1240;
   const PADDING = 54;
   const INNER_W = PAGE_W - PADDING * 2;
-  const HEADER_H = 236;
+  const HEADER_H = 296;
   const FOOTER_H = 74;
   const MAX_PAGE_H = 1754; // Exact A4 portrait proportions
 
@@ -1175,45 +1198,60 @@ function buildA4ExamCanvases(
 
       ctx.direction = sheetIsRtl ? 'rtl' : 'ltr';
       ctx.textAlign = sheetIsRtl ? 'right' : 'left';
-      ctx.fillStyle = '#065f46';
-      ctx.font = '600 22px "IBM Plex Sans Arabic", sans-serif';
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '700 24px "Cairo", "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText('الجمهورية العربية السورية', headerX, 60);
+
+      ctx.fillStyle = '#047857';
+      ctx.font = '700 20px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText('مديرية التربية', headerX, 92);
+
+      ctx.fillStyle = '#334155';
+      ctx.font = '600 20px "IBM Plex Sans Arabic", sans-serif';
       const topMeta = [
         effectiveSchool,
-        profile?.governorate ? `محافظة ${profile.governorate}` : '',
         profile?.teacherName ? `المدرس: ${profile.teacherName}` : '',
       ]
         .filter(Boolean)
-        .join('   |   ');
-      ctx.fillText(topMeta || 'الجمهورية العربية السورية · ورقة امتحان رسمية', headerX, 66);
+        .join('   ·   ');
+      ctx.fillText(topMeta, headerX, 124);
 
       ctx.fillStyle = '#0f172a';
-      ctx.font = '700 33px "Cairo", "IBM Plex Sans Arabic", sans-serif';
+      ctx.font = '700 32px "Cairo", "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText(
         (exam.examTitle || `ورقة امتحان — ${exam.subject}`).slice(0, 56),
         headerX,
-        114
+        172
       );
 
+      const formattedExamDate = formatExamDateDisplay(exam.examDate);
+      const dateLabel = sheetIsRtl
+        ? `التاريخ: ${formattedExamDate || '.... / .... / 202'}`
+        : `Date: ${formattedExamDate || '.... / .... / 202'}`;
+
       ctx.fillStyle = '#334155';
-      ctx.font = '500 21px "IBM Plex Sans Arabic", sans-serif';
+      ctx.font = '500 19px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText(
-        `المادة: ${exam.subject}   ·   الصف: ${exam.gradeLevel}   ·   المدة: ${effectiveDuration}`,
+        sheetIsRtl
+          ? `المادة: ${exam.subject}  ·  الصف: ${exam.gradeLevel}  ·  المدة: ${effectiveDuration}  ·  ${dateLabel}`
+          : `Subject: ${exam.subject}  ·  Grade: ${exam.gradeLevel}  ·  Duration: ${effectiveDuration}  ·  ${dateLabel}`,
         headerX,
-        156
+        214
       );
 
       ctx.fillStyle = '#475569';
-      ctx.font = '500 20px "IBM Plex Sans Arabic", sans-serif';
+      ctx.font = '500 19px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText(
         sheetIsRtl
           ? 'اسم الطالب: ......................................    الرقم الامتحاني: ................'
           : 'Student Name: ....................................   Exam No: ..............',
         headerX,
-        200
+        256
       );
 
       // Total Marks Stamp
-      drawRoundedRect(ctx, stampX, 52, 178, 120, 12);
+      drawRoundedRect(ctx, stampX, 72, 178, 132, 12);
       ctx.fillStyle = '#ecfdf5';
       ctx.fill();
       ctx.strokeStyle = '#047857';
@@ -1224,13 +1262,13 @@ function buildA4ExamCanvases(
       ctx.direction = 'rtl';
       ctx.fillStyle = '#065f46';
       ctx.font = '600 18px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText('مجموع العلامات', stampX + 89, 88);
+      ctx.fillText('مجموع العلامات', stampX + 89, 110);
       ctx.fillStyle = '#047857';
       ctx.font = '700 38px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText(`${totalMarks}`, stampX + 89, 138);
+      ctx.fillText(`${totalMarks}`, stampX + 89, 160);
       ctx.fillStyle = '#065f46';
       ctx.font = '600 15px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText('علامة', stampX + 89, 162);
+      ctx.fillText('علامة', stampX + 89, 186);
 
       y = HEADER_H + 28;
     } else {

@@ -27,6 +27,7 @@ export interface Rubric {
   title: string;
   gradeLevel: string;
   section?: string;
+  examDate?: string;
   subject: string;
   books?: string[];
   totalMarks: number;
@@ -112,6 +113,7 @@ export interface ExamHeaderData {
   subject: string;
   grade: string;
   exam_title: string;
+  exam_date?: string;
   duration: string;
   total_marks: number;
 }

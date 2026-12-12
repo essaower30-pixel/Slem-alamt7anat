@@ -47,7 +47,11 @@ import appIconImg from '../assets/images/app_icon_sullam_1795898376129.jpg';
 import heroBannerImg from '../assets/images/hero_islamic_grading_1795898377780.jpg';
 import { CameraModal } from './CameraModal';
 import { ImageCropModal } from './ImageCropPanel';
-import { groupRubricQuestionsByBook } from '../utils/rubricExportShare';
+import {
+  formatExamDateDisplay,
+  groupRubricQuestionsByBook,
+} from '../utils/rubricExportShare';
+import { isRemovedTargetTitle } from '../utils/offlineStore';
 import { BidiText } from './BidiText';
 
 interface SimplifiedGradingFlowProps {
@@ -85,6 +89,7 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
       rubrics.filter(
         (r) =>
           !r.id.startsWith('preset-') &&
+          !isRemovedTargetTitle(r.title) &&
           (!lockedSubject || r.subject === lockedSubject)
       ),
     [rubrics, lockedSubject]
@@ -816,15 +821,37 @@ export const SimplifiedGradingFlow: React.FC<SimplifiedGradingFlowProps> = ({
           <section className="bg-white border-2 border-emerald-200 rounded-xl overflow-hidden shadow-xs">
             <div className="p-4 sm:p-5 bg-emerald-50/70 border-b border-emerald-200 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileCheck2 className="w-5 h-5 text-emerald-700 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-emerald-800">
-                      السلم المعتمد للتصحيح
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <FileCheck2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-[11px] font-bold text-slate-900">
+                      الجمهورية العربية السورية
+                    </div>
+                    <div className="text-[11px] font-bold text-emerald-800">
+                      مديرية التربية · السلم المعتمد للتصحيح
                     </div>
                     <h2 className="text-sm sm:text-base font-bold text-slate-900 truncate">
                       {selectedRubric.title}
                     </h2>
+                    <div className="text-[11px] sm:text-xs text-slate-600 font-medium flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>{selectedRubric.subject}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{selectedRubric.gradeLevel}</span>
+                      {selectedRubric.section && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>الشعبة: {selectedRubric.section}</span>
+                        </>
+                      )}
+                      {selectedRubric.examDate && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-emerald-900 tabular-nums">
+                            التاريخ: {formatExamDateDisplay(selectedRubric.examDate)}
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
 

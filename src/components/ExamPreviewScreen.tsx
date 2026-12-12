@@ -13,6 +13,7 @@ import {
   LayoutGrid,
   School,
   Clock,
+  Calendar,
   Award,
   Camera,
   ImagePlus,
@@ -28,6 +29,7 @@ import {
   downloadA4ExamImageFile,
   downloadA4ExamPdfFile,
   formatA4ExamAsText,
+  formatExamDateDisplay,
   generateA4ExamImageFile,
   generateA4ExamPdfFile,
   getWhatsAppTextShareUrl,
@@ -88,6 +90,7 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
     examTitle: exam_header.exam_title,
     subject: exam_header.subject,
     gradeLevel: exam_header.grade,
+    examDate: exam_header.exam_date,
     duration: exam_header.duration,
     sheetDirection,
     sections: paragraphs.map((p) => ({
@@ -387,6 +390,35 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
               ))}
             </div>
           </div>
+
+          <div>
+            <label
+              htmlFor="preview-exam-date"
+              className="flex items-center justify-between text-xs font-medium text-slate-600 mb-1"
+            >
+              <span className="inline-flex items-center gap-1">
+                <Calendar className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span>تاريخ الامتحان</span>
+              </span>
+              {exam_header.exam_date && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateHeader({ exam_date: '' })}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-red-700 transition-colors"
+                >
+                  مسح
+                </button>
+              )}
+            </label>
+            <input
+              id="preview-exam-date"
+              type="date"
+              dir="ltr"
+              value={exam_header.exam_date || ''}
+              onChange={(e) => onUpdateHeader({ exam_date: e.target.value })}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-emerald-700 text-right tabular-nums"
+            />
+          </div>
         </div>
 
         {/* Export & WhatsApp Share Toolbar */}
@@ -509,24 +541,32 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
           dir={sheetIsRtl ? 'rtl' : 'ltr'}
           className="bg-white text-slate-900 w-full max-w-[794px] min-h-[1040px] mx-auto border border-slate-300 shadow-sm p-6 sm:p-10 space-y-6 print:border-0 print:shadow-none print:p-6"
         >
-          {/* Official Exam Paper Header */}
+          {/* Official Exam / Rubric Header */}
           <header className="border-b-2 border-emerald-700 pb-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-            <div className="space-y-1.5 flex-1">
-              <div className="text-xs sm:text-sm font-semibold text-emerald-800 flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span>
-                  {exam_header.school_name.trim() ||
-                    profile?.schoolName ||
-                    'المدرسة'}
-                </span>
-                {profile?.teacherName && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>المدرس: {profile.teacherName}</span>
-                  </>
-                )}
+            <div className="space-y-2 flex-1">
+              <div className="border-r-4 border-emerald-700 pr-3 space-y-0.5">
+                <div className="text-sm sm:text-base font-bold text-slate-900">
+                  الجمهورية العربية السورية
+                </div>
+                <div className="text-xs sm:text-sm font-bold text-emerald-800">
+                  مديرية التربية
+                </div>
+                <div className="text-xs sm:text-sm font-semibold text-slate-700 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-0.5">
+                  <span>
+                    {exam_header.school_name.trim() ||
+                      profile?.schoolName ||
+                      'المدرسة'}
+                  </span>
+                  {profile?.teacherName && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>المدرس: {profile.teacherName}</span>
+                    </>
+                  )}
+                </div>
               </div>
 
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 pt-1">
                 {exam_header.exam_title.trim() ||
                   `ورقة امتحان — ${exam_header.subject}`}
               </h1>
@@ -544,9 +584,14 @@ export const ExamPreviewScreen: React.FC<ExamPreviewScreenProps> = ({
                   <strong>مدة الامتحان:</strong>{' '}
                   {exam_header.duration.trim() || 'ساعة واحدة'}
                 </span>
+                <span aria-hidden="true">|</span>
+                <span className="tabular-nums">
+                  <strong>{sheetIsRtl ? 'التاريخ:' : 'Date:'}</strong>{' '}
+                  {formatExamDateDisplay(exam_header.exam_date) || '.... / .... / 202'}
+                </span>
               </div>
 
-              <div className="pt-2 text-xs sm:text-sm text-slate-600">
+              <div className="pt-1 text-xs sm:text-sm text-slate-600">
                 {sheetIsRtl
                   ? 'اسم الطالب: ........................................    الشعبة: ........    الرقم الامتحاني: ................'
                   : 'Student Name: ....................................   Section: ......   Exam No: ..............'}

@@ -61,8 +61,28 @@ function ensureStore(): StoreData {
     const raw = fs.readFileSync(STORE_PATH, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<StoreData>;
     const existingRubrics = Array.isArray(parsed.rubrics)
-      ? parsed.rubrics.filter((r) => !String(r.id || '').startsWith('preset-'))
+      ? parsed.rubrics.filter(
+          (r) =>
+            !String(r.id || '').startsWith('preset-') &&
+            String(r.title || '').trim() !== 'سلم التاريخ جديد'
+        )
       : [];
+
+    if (
+      Array.isArray(parsed.rubrics) &&
+      existingRubrics.length !== parsed.rubrics.length
+    ) {
+      try {
+        writeStore({
+          rubrics: existingRubrics,
+          results: Array.isArray(parsed.results) ? parsed.results : [],
+          profile: parsed.profile ? { ...DEFAULT_PROFILE, ...parsed.profile } : DEFAULT_PROFILE,
+          teachers: Array.isArray(parsed.teachers) ? parsed.teachers : [],
+        });
+      } catch {
+        // Ignore non-fatal write errors during store read cleanup
+      }
+    }
 
     return {
       rubrics: existingRubrics,
@@ -449,11 +469,19 @@ async function startServer() {
       ? rubric.books.map((b) => String(b || '').trim()).filter(Boolean).slice(0, 10)
       : undefined;
 
+    const sanitizedExamDate =
+      typeof rubric.examDate === 'string' && rubric.examDate.trim()
+        ? rubric.examDate.trim().slice(0, 40)
+        : undefined;
+
+    const { examDate: _omitExamDate, ...restRubric } = rubric;
+
     const sanitized: Rubric = {
-      ...rubric,
+      ...restRubric,
       title: rubric.title.trim(),
       gradeLevel: (rubric.gradeLevel || '').trim() || 'الصف التاسع (التعليم الأساسي)',
       subject: (rubric.subject || '').trim() || 'التربية الدينية الإسلامية',
+      ...(sanitizedExamDate ? { examDate: sanitizedExamDate } : {}),
       ...(sanitizedBooks && sanitizedBooks.length > 0 ? { books: sanitizedBooks } : {}),
       totalMarks: Number(rubric.totalMarks) || rubric.questions.reduce((s, q) => s + Number(q.maxMarks || 0), 0),
       passPercentage: Math.min(90, Math.max(10, Number(rubric.passPercentage) || 40)),
